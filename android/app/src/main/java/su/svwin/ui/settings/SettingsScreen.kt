@@ -1,0 +1,1083 @@
+package su.svwin.ui.settings
+
+import android.os.Build
+import androidx.annotation.StringRes
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.math.roundToInt
+import su.svwin.R
+import su.svwin.config.Hwid
+import su.svwin.data.AppLanguage
+import su.svwin.data.AppSettings
+import su.svwin.data.DnsMode
+import su.svwin.data.DnsQueryStrategy
+import su.svwin.data.DohUrl
+import su.svwin.data.HwidMode
+import su.svwin.data.HwidResolution
+import su.svwin.data.Ipv6Mode
+import su.svwin.data.LogLevel
+import su.svwin.data.MtuMode
+import su.svwin.data.RoutingMode
+import su.svwin.data.ServerOrder
+import su.svwin.data.ThemeMode
+import su.svwin.ui.AppLocale
+import su.svwin.ui.findActivity
+import su.svwin.ui.components.SvErrorBanner
+import su.svwin.ui.components.SvInfoRow
+import su.svwin.ui.components.SvSectionHeader
+import su.svwin.ui.theme.SvRadius
+
+/** G-01: only settings that actually change app behaviour are shown. */
+@Composable
+fun SettingsScreen(
+    viewModel: SettingsViewModel,
+    onOpenAbout: () -> Unit,
+    onOpenApps: () -> Unit,
+) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val autoMtu by viewModel.autoMtu.collectAsStateWithLifecycle()
+    val hwidValue by viewModel.hwidValue.collectAsStateWithLifecycle()
+    val presetHwidValue by viewModel.presetHwidValue.collectAsStateWithLifecycle()
+    val hwidSaveFailed by viewModel.hwidSaveFailed.collectAsStateWithLifecycle()
+    val presetSaveFailed by viewModel.presetSaveFailed.collectAsStateWithLifecycle()
+    val hwidPreview by viewModel.hwidPreview.collectAsStateWithLifecycle()
+    val diagnosticsShareFailed by viewModel.diagnosticsShareFailed.collectAsStateWithLifecycle()
+    val diagnosticsMessage by viewModel.diagnosticsMessage.collectAsStateWithLifecycle()
+    val serverCount by viewModel.serverCount.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    val onHwidFocusLost = remember(viewModel) { { viewModel.flushHwid() } }
+    // Errors of the HWID fields appear only after the user typed or left the
+    // field; a fresh screen (or a mode switch) is not an error (UX audit U10).
+    var hwidTouched by remember { mutableStateOf(false) }
+    var confirmHwidReset by rememberSaveable { mutableStateOf(false) }
+
+    if (confirmHwidReset) {
+        AlertDialog(
+            onDismissRequest = { confirmHwidReset = false },
+            title = { Text(stringResource(R.string.settings_hwid_reset_confirm_title)) },
+            text = { Text(stringResource(R.string.settings_hwid_reset_confirm_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmHwidReset = false
+                        hwidTouched = false
+                        viewModel.resetHwid()
+                    },
+                ) {
+                    Text(stringResource(R.string.settings_hwid_reset_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmHwidReset = false }) {
+                    Text(stringResource(R.string.settings_hwid_reset_cancel))
+                }
+            },
+        )
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        viewModel.flushHwid()
+    }
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
+            modifier = Modifier
+                .widthIn(max = 720.dp)
+                .fillMaxWidth(),
+            // Bottom padding keeps the last card fully scrollable above the
+            // navigation bar at fontScale 200 % (UX audit U4).
+            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item {
+                Text(
+                    text = stringResource(R.string.settings_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier
+                        .padding(bottom = 8.dp)
+                        .semantics { heading() },
+                )
+            }
+            if (settings.hwidStorageError || settings.presetStorageError) {
+                item {
+                    SvErrorBanner(
+                        message = stringResource(R.string.settings_hwid_storage_error),
+                        onDismiss = viewModel::dismissHwidStorageError,
+                    )
+                }
+            }
+            if (hwidSaveFailed || presetSaveFailed) {
+                item {
+                    SvErrorBanner(
+                        message = stringResource(R.string.settings_hwid_save_error),
+                        onDismiss = viewModel::dismissHwidSaveError,
+                    )
+                }
+            }
+            if (diagnosticsShareFailed) {
+                item {
+                    SvErrorBanner(
+                        message = stringResource(R.string.settings_diagnostics_share_error),
+                        onDismiss = viewModel::dismissDiagnosticsShareError,
+                    )
+                }
+            }
+            diagnosticsMessage?.let { messageRes ->
+                item {
+                    NoticeBanner(
+                        messageRes = messageRes,
+                        onDismiss = viewModel::dismissDiagnosticsMessage,
+                    )
+                }
+            }
+
+            item { SvSectionHeader(R.string.settings_section_network) }
+            item {
+                SettingsCard {
+                    SvInfoRow(
+                        title = stringResource(R.string.settings_tunnel_mode),
+                        value = stringResource(R.string.settings_tunnel_mode_vpn),
+                    )
+                    ChoiceChips(
+                        labelRes = R.string.settings_ipv6_mode,
+                        options = listOf(
+                            R.string.settings_ipv6_auto to (settings.ipv6Mode == Ipv6Mode.AUTO),
+                            R.string.settings_ipv6_on to (settings.ipv6Mode == Ipv6Mode.ON),
+                            R.string.settings_ipv6_off to (settings.ipv6Mode == Ipv6Mode.OFF),
+                        ),
+                        onSelect = { index ->
+                            viewModel.setIpv6Mode(
+                                when (index) {
+                                    0 -> Ipv6Mode.AUTO
+                                    1 -> Ipv6Mode.ON
+                                    else -> Ipv6Mode.OFF
+                                },
+                            )
+                        },
+                    )
+                    HintText(stringResource(R.string.settings_ipv6_mode_summary))
+                    ChoiceChips(
+                        labelRes = R.string.settings_mtu,
+                        options = listOf(
+                            R.string.settings_mtu_auto to (settings.mtuMode == MtuMode.AUTO),
+                            R.string.settings_mtu_manual to (settings.mtuMode == MtuMode.MANUAL),
+                        ),
+                        onSelect = { index ->
+                            viewModel.setMtuMode(
+                                if (index == 0) MtuMode.AUTO else MtuMode.MANUAL,
+                            )
+                        },
+                    )
+                    HintText(stringResource(R.string.settings_mtu_mode_summary))
+                    if (settings.mtuMode == MtuMode.AUTO) {
+                        // Only the computed value is shown: the slider would
+                        // suggest an override the mode ignores.
+                        SvInfoRow(
+                            title = stringResource(R.string.settings_mtu_auto_value),
+                            value = autoMtu?.mtu?.toString() ?: "…",
+                            divider = false,
+                        )
+                        val networkMtu = autoMtu?.networkMtu
+                        HintText(
+                            if (networkMtu != null) {
+                                stringResource(R.string.settings_mtu_auto_network, networkMtu)
+                            } else {
+                                stringResource(R.string.settings_mtu_auto_network_unknown)
+                            },
+                        )
+                    } else {
+                        SliderRow(
+                            title = stringResource(R.string.settings_mtu),
+                            summary = stringResource(R.string.settings_mtu_summary),
+                            value = settings.mtu.toFloat(),
+                            valueRange = AppSettings.MTU_MIN.toFloat()..AppSettings.MTU_MAX.toFloat(),
+                            steps = MTU_STEPS,
+                            valueText = { it.roundToInt().toString() },
+                            onValueChangeFinished = { viewModel.setMtu(it.roundToInt()) },
+                        )
+                    }
+                    ChoiceChips(
+                        labelRes = R.string.settings_dns_mode,
+                        options = listOf(
+                            R.string.settings_dns_system to (settings.dnsMode == DnsMode.SYSTEM),
+                            R.string.settings_dns_doh to (settings.dnsMode == DnsMode.DOH),
+                        ),
+                        onSelect = { index ->
+                            viewModel.setDnsMode(if (index == 0) DnsMode.SYSTEM else DnsMode.DOH)
+                        },
+                    )
+                    if (settings.dnsMode == DnsMode.DOH) {
+                        DohUrlField(
+                            stored = settings.dohUrl,
+                            onCommit = viewModel::setDohUrl,
+                        )
+                    }
+                    ChoiceChips(
+                        labelRes = R.string.settings_dns_query_strategy,
+                        options = listOf(
+                            R.string.settings_dns_query_auto to
+                                (settings.dnsQueryStrategy == DnsQueryStrategy.AUTO),
+                            R.string.settings_dns_query_ipv4 to
+                                (settings.dnsQueryStrategy == DnsQueryStrategy.IPV4),
+                            R.string.settings_dns_query_ipv6 to
+                                (settings.dnsQueryStrategy == DnsQueryStrategy.IPV6),
+                        ),
+                        onSelect = { index ->
+                            viewModel.setDnsQueryStrategy(
+                                when (index) {
+                                    0 -> DnsQueryStrategy.AUTO
+                                    1 -> DnsQueryStrategy.IPV4
+                                    else -> DnsQueryStrategy.IPV6
+                                },
+                            )
+                        },
+                    )
+                    ChoiceChips(
+                        labelRes = R.string.settings_routing_mode,
+                        options = listOf(
+                            R.string.settings_routing_all to (settings.routingMode == RoutingMode.ALL),
+                            R.string.settings_routing_selected to
+                                (settings.routingMode == RoutingMode.SELECTED_APPS),
+                            R.string.settings_routing_except_selected to
+                                (settings.routingMode == RoutingMode.EXCEPT_SELECTED),
+                        ),
+                        onSelect = { index ->
+                            viewModel.setRoutingMode(
+                                when (index) {
+                                    0 -> RoutingMode.ALL
+                                    1 -> RoutingMode.SELECTED_APPS
+                                    else -> RoutingMode.EXCEPT_SELECTED
+                                },
+                            )
+                        },
+                    )
+                    if (settings.routingMode != RoutingMode.ALL) {
+                        ActionRow(
+                            titleRes = R.string.settings_per_app,
+                            summary = stringResource(
+                                if (settings.routingMode == RoutingMode.SELECTED_APPS) {
+                                    R.string.settings_per_app_selected_summary
+                                } else {
+                                    R.string.settings_per_app_excluded_summary
+                                },
+                                settings.selectedApps.size,
+                            ),
+                            icon = Icons.AutoMirrored.Filled.List,
+                            onClick = onOpenApps,
+                        )
+                    }
+                    SwitchRow(
+                        title = stringResource(R.string.settings_lan_bypass),
+                        summary = stringResource(R.string.settings_lan_bypass_summary),
+                        checked = settings.lanBypass,
+                        onCheckedChange = viewModel::setLanBypass,
+                        divider = false,
+                    )
+                }
+            }
+
+            item { SvSectionHeader(R.string.settings_section_connection) }
+            item {
+                SettingsCard {
+                    SwitchRow(
+                        title = stringResource(R.string.settings_auto_mode_full),
+                        summary = stringResource(R.string.settings_auto_mode_full_summary),
+                        checked = settings.autoModeFull,
+                        onCheckedChange = viewModel::setAutoModeFull,
+                    )
+                    if (settings.autoModeFull && serverCount > AUTO_MODE_MANY_SERVERS) {
+                        HintText(
+                            stringResource(
+                                R.string.settings_auto_mode_full_many_summary,
+                                serverCount,
+                            ),
+                        )
+                    }
+                    if (settings.autoModeFull) {
+                        SwitchRow(
+                            title = stringResource(R.string.settings_auto_mode_consider_speed),
+                            summary = stringResource(
+                                R.string.settings_auto_mode_consider_speed_summary,
+                            ),
+                            checked = settings.autoModeConsiderSpeed,
+                            onCheckedChange = viewModel::setAutoModeConsiderSpeed,
+                        )
+                    }
+                    WhitelistMarkerField(
+                        stored = settings.whitelistMarker,
+                        onCommit = viewModel::setWhitelistMarker,
+                    )
+                    SwitchRow(
+                        title = stringResource(R.string.settings_whitelist_last_resort),
+                        summary = stringResource(R.string.settings_whitelist_last_resort_summary),
+                        checked = settings.whitelistLastResort,
+                        onCheckedChange = viewModel::setWhitelistLastResort,
+                    )
+                    SwitchRow(
+                        title = stringResource(R.string.settings_health_check),
+                        summary = stringResource(R.string.settings_health_check_summary),
+                        checked = settings.healthCheck,
+                        onCheckedChange = viewModel::setHealthCheck,
+                    )
+                    SwitchRow(
+                        title = stringResource(R.string.settings_watchdog),
+                        summary = stringResource(R.string.settings_watchdog_summary),
+                        checked = settings.watchdog,
+                        onCheckedChange = viewModel::setWatchdog,
+                    )
+                    val secondsUnit = stringResource(R.string.settings_unit_seconds)
+                    SliderRow(
+                        title = stringResource(R.string.settings_check_timeout),
+                        summary = stringResource(R.string.settings_check_timeout_summary),
+                        value = settings.checkTimeoutSeconds.toFloat(),
+                        valueRange = AppSettings.CHECK_TIMEOUT_MIN.toFloat()..
+                            AppSettings.CHECK_TIMEOUT_MAX.toFloat(),
+                        steps = CHECK_TIMEOUT_STEPS,
+                        valueText = { "$it $secondsUnit" },
+                        onValueChangeFinished = { viewModel.setCheckTimeout(it.roundToInt()) },
+                    )
+                    SliderRow(
+                        title = stringResource(R.string.settings_keepalive),
+                        summary = stringResource(R.string.settings_keepalive_summary),
+                        value = settings.keepaliveSeconds.toFloat(),
+                        valueRange = AppSettings.KEEPALIVE_MIN.toFloat()..
+                            AppSettings.KEEPALIVE_MAX.toFloat(),
+                        steps = KEEPALIVE_STEPS,
+                        valueText = { "${it.roundToInt()} $secondsUnit" },
+                        onValueChangeFinished = { viewModel.setKeepalive(it.roundToInt()) },
+                    )
+                    SwitchRow(
+                        title = stringResource(R.string.settings_mux),
+                        summary = stringResource(R.string.settings_mux_summary),
+                        checked = settings.muxEnabled,
+                        onCheckedChange = viewModel::setMuxEnabled,
+                    )
+                    if (settings.muxEnabled) {
+                        SliderRow(
+                            title = stringResource(R.string.settings_mux_concurrency),
+                            summary = stringResource(R.string.settings_mux_concurrency_summary),
+                            value = settings.muxConcurrency.toFloat(),
+                            valueRange = AppSettings.MUX_CONCURRENCY_MIN.toFloat()..
+                                AppSettings.MUX_CONCURRENCY_MAX.toFloat(),
+                            steps = MUX_CONCURRENCY_STEPS,
+                            valueText = { it.roundToInt().toString() },
+                            onValueChangeFinished = {
+                                viewModel.setMuxConcurrency(it.roundToInt())
+                            },
+                        )
+                    }
+                    ChoiceChips(
+                        labelRes = R.string.settings_server_order,
+                        options = listOf(
+                            R.string.settings_server_order_list to
+                                (settings.serverOrder == ServerOrder.LIST),
+                            R.string.settings_server_order_ping to
+                                (settings.serverOrder == ServerOrder.PING),
+                        ),
+                        onSelect = { index ->
+                            viewModel.setServerOrder(
+                                if (index == 0) ServerOrder.LIST else ServerOrder.PING,
+                            )
+                        },
+                    )
+                    SliderRow(
+                        title = stringResource(R.string.settings_max_attempts),
+                        summary = stringResource(R.string.settings_max_attempts_summary),
+                        value = settings.maxAttempts.toFloat(),
+                        valueRange = AppSettings.MAX_ATTEMPTS_MIN.toFloat()..
+                            AppSettings.MAX_ATTEMPTS_MAX.toFloat(),
+                        steps = MAX_ATTEMPTS_STEPS,
+                        valueText = { it.roundToInt().toString() },
+                        onValueChangeFinished = { viewModel.setMaxAttempts(it.roundToInt()) },
+                        divider = false,
+                    )
+                }
+            }
+
+            item { SvSectionHeader(R.string.settings_section_interface) }
+            item {
+                SettingsCard {
+                    ChoiceChips(
+                        labelRes = R.string.settings_theme,
+                        options = listOf(
+                            R.string.settings_theme_system to (settings.themeMode == ThemeMode.SYSTEM),
+                            R.string.settings_theme_light to (settings.themeMode == ThemeMode.LIGHT),
+                            R.string.settings_theme_dark to (settings.themeMode == ThemeMode.DARK),
+                            R.string.settings_theme_amoled to (settings.themeMode == ThemeMode.AMOLED),
+                        ),
+                        onSelect = { index ->
+                            viewModel.setThemeMode(
+                                when (index) {
+                                    0 -> ThemeMode.SYSTEM
+                                    1 -> ThemeMode.LIGHT
+                                    2 -> ThemeMode.DARK
+                                    else -> ThemeMode.AMOLED
+                                },
+                            )
+                        },
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        SwitchRow(
+                            title = stringResource(R.string.settings_dynamic_color),
+                            summary = stringResource(R.string.settings_dynamic_color_summary),
+                            checked = settings.dynamicColor,
+                            onCheckedChange = viewModel::setDynamicColor,
+                        )
+                    }
+                    ChoiceChips(
+                        labelRes = R.string.settings_language,
+                        options = listOf(
+                            R.string.settings_language_system to
+                                (settings.language == AppLanguage.SYSTEM),
+                            R.string.settings_language_ru to (settings.language == AppLanguage.RU),
+                            R.string.settings_language_en to (settings.language == AppLanguage.EN),
+                        ),
+                        onSelect = { index ->
+                            val language = when (index) {
+                                0 -> AppLanguage.SYSTEM
+                                1 -> AppLanguage.RU
+                                else -> AppLanguage.EN
+                            }
+                            viewModel.setLanguage(language)
+                            // attachBaseContext applies the language on the next
+                            // activity creation; the mirror is written first.
+                            AppLocale.persist(context, language)
+                            context.findActivity()?.recreate()
+                        },
+                    )
+                    SwitchRow(
+                        title = stringResource(R.string.settings_show_speed),
+                        summary = stringResource(R.string.settings_show_speed_summary),
+                        checked = settings.showSpeed,
+                        onCheckedChange = viewModel::setShowSpeed,
+                    )
+                    SwitchRow(
+                        title = stringResource(R.string.settings_compact_list),
+                        summary = stringResource(R.string.settings_compact_list_summary),
+                        checked = settings.compactList,
+                        onCheckedChange = viewModel::setCompactList,
+                        divider = false,
+                    )
+                }
+            }
+
+            item { SvSectionHeader(R.string.settings_section_identity) }
+            item {
+                SettingsCard {
+                    ChoiceChips(
+                        labelRes = R.string.settings_hwid_mode,
+                        options = listOf(
+                            R.string.settings_hwid_mode_auto to (settings.hwidMode == HwidMode.AUTO),
+                            R.string.settings_hwid_mode_custom to (settings.hwidMode == HwidMode.CUSTOM),
+                            R.string.settings_hwid_mode_preset to (settings.hwidMode == HwidMode.PRESET),
+                        ),
+                        onSelect = { index ->
+                            hwidTouched = false
+                            viewModel.setHwidMode(
+                                when (index) {
+                                    0 -> HwidMode.AUTO
+                                    1 -> HwidMode.CUSTOM
+                                    else -> HwidMode.PRESET
+                                },
+                            )
+                        },
+                    )
+                    when (settings.hwidMode) {
+                        HwidMode.AUTO -> Text(
+                            text = stringResource(R.string.settings_hwid_auto_hint),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+
+                        HwidMode.CUSTOM -> HwidValueField(
+                            value = hwidValue,
+                            labelRes = R.string.settings_hwid_value,
+                            touched = hwidTouched,
+                            onValueChange = viewModel::setHwidValue,
+                            onTouched = { hwidTouched = true },
+                            onFocusLost = onHwidFocusLost,
+                        )
+
+                        HwidMode.PRESET -> HwidValueField(
+                            value = presetHwidValue,
+                            labelRes = R.string.settings_hwid_preset_value,
+                            touched = hwidTouched,
+                            onValueChange = viewModel::setPresetHwidValue,
+                            onTouched = { hwidTouched = true },
+                            onFocusLost = onHwidFocusLost,
+                        )
+                    }
+                    SvInfoRow(
+                        title = stringResource(R.string.settings_hwid_preview),
+                        value = hwidPreviewText(hwidPreview, gateInvalid = hwidTouched),
+                        divider = false,
+                    )
+                }
+            }
+
+            item { SvSectionHeader(R.string.settings_section_diagnostics) }
+            item {
+                SettingsCard {
+                    ChoiceChips(
+                        labelRes = R.string.settings_log_level,
+                        options = listOf(
+                            R.string.settings_log_level_error to
+                                (settings.logLevel == LogLevel.ERROR),
+                            R.string.settings_log_level_warn to
+                                (settings.logLevel == LogLevel.WARN),
+                            R.string.settings_log_level_info to
+                                (settings.logLevel == LogLevel.INFO),
+                            R.string.settings_log_level_debug to
+                                (settings.logLevel == LogLevel.DEBUG),
+                        ),
+                        onSelect = { index ->
+                            viewModel.setLogLevel(
+                                when (index) {
+                                    0 -> LogLevel.ERROR
+                                    1 -> LogLevel.WARN
+                                    2 -> LogLevel.INFO
+                                    else -> LogLevel.DEBUG
+                                },
+                            )
+                        },
+                    )
+                    HintText(stringResource(R.string.settings_log_level_summary))
+                    ActionRow(
+                        titleRes = R.string.settings_diagnostics_share,
+                        summary = stringResource(R.string.settings_diagnostics_share_summary),
+                        icon = Icons.Filled.Share,
+                        onClick = { viewModel.shareDiagnostics(context) },
+                    )
+                    ActionRow(
+                        titleRes = R.string.settings_logs_export,
+                        summary = stringResource(R.string.settings_logs_export_summary),
+                        icon = Icons.AutoMirrored.Filled.Send,
+                        onClick = { viewModel.exportLogs(context) },
+                    )
+                    ActionRow(
+                        titleRes = R.string.settings_dns_cache_clear,
+                        summary = stringResource(R.string.settings_dns_cache_clear_summary),
+                        icon = Icons.Filled.Refresh,
+                        onClick = viewModel::clearDnsCache,
+                    )
+                    ActionRow(
+                        titleRes = R.string.settings_hwid_reset,
+                        summary = stringResource(R.string.settings_hwid_reset_summary),
+                        icon = Icons.Filled.Delete,
+                        onClick = { confirmHwidReset = true },
+                        divider = false,
+                    )
+                }
+            }
+
+            item { SvSectionHeader(R.string.settings_section_about) }
+            item {
+                Surface(
+                    onClick = onOpenAbout,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(SvRadius.card),
+                    // The leading icon, title, summary and chevron are one
+                    // navigation target, not four separate announcements.
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics(mergeDescendants = true) {},
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_about_row),
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_about_row_summary),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Rounded tonal card that groups one settings section (M3 list pattern). */
+@Composable
+private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(SvRadius.card),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            content = content,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChoiceChips(
+    @StringRes labelRes: Int,
+    options: List<Pair<Int, Boolean>>,
+    onSelect: (Int) -> Unit,
+) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Text(
+            text = stringResource(labelRes),
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        // Wrap instead of a horizontal scroll: at fontScale 200 % the last
+        // segment was cut off with no scroll affordance (UX audit U4).
+        FlowRow(
+            modifier = Modifier.padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.forEachIndexed { index, (optionLabelRes, selected) ->
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelect(index) },
+                    label = { Text(stringResource(optionLabelRes)) },
+                )
+            }
+        }
+    }
+}
+
+/** Slider row with a live value label; the value is persisted on release. */
+@Composable
+private fun SliderRow(
+    title: String,
+    summary: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    valueText: (Float) -> String,
+    onValueChangeFinished: (Float) -> Unit,
+    divider: Boolean = true,
+) {
+    var draft by remember(value) { mutableFloatStateOf(value) }
+    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = title, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = valueText(draft),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Slider(
+            value = draft,
+            onValueChange = { draft = it },
+            valueRange = valueRange,
+            steps = steps,
+            onValueChangeFinished = { onValueChangeFinished(draft) },
+            // Without a name TalkBack only says a percentage: every slider
+            // here must announce its setting and the value in its own unit.
+            modifier = Modifier.semantics {
+                contentDescription = title
+                stateDescription = valueText(draft)
+            },
+        )
+        if (divider) HorizontalDivider()
+    }
+}
+
+@Composable
+private fun HintText(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+    )
+}
+
+/**
+ * Whitelist marker input: the word/symbol/phrase that marks the provider's
+ * limited servers, comma-separated. Persisted on every change - the marker
+ * also drives the list badges and the ping sort, so a delayed save would show
+ * a stale classification.
+ */
+@Composable
+private fun WhitelistMarkerField(stored: String, onCommit: (String) -> Unit) {
+    var draft by rememberSaveable { mutableStateOf(stored) }
+    // External changes (a reset, a restored backup) reach the field, but our
+    // own per-keystroke write does not re-key the state and move the cursor.
+    LaunchedEffect(stored) {
+        if (stored != draft) draft = stored
+    }
+    OutlinedTextField(
+        value = draft,
+        onValueChange = { value ->
+            draft = value
+            onCommit(value)
+        },
+        label = { Text(stringResource(R.string.settings_whitelist_marker)) },
+        supportingText = {
+            Text(
+                text = stringResource(R.string.settings_whitelist_marker_hint),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+    )
+}
+
+/**
+ * DoH endpoint input. The draft stays local while it is invalid; a valid URL
+ * is persisted immediately. Errors appear only after the user typed.
+ */
+@Composable
+private fun DohUrlField(stored: String, onCommit: (String) -> Unit) {
+    var draft by rememberSaveable(stored) { mutableStateOf(stored) }
+    var touched by rememberSaveable { mutableStateOf(false) }
+    val validation = DohUrl.validate(draft)
+    val invalid = validation as? DohUrl.Validation.Invalid
+    val showError = touched && invalid != null
+    OutlinedTextField(
+        value = draft,
+        onValueChange = { value ->
+            draft = value
+            touched = true
+            if (DohUrl.validate(value) is DohUrl.Validation.Valid) onCommit(value.trim())
+        },
+        label = { Text(stringResource(R.string.settings_dns_doh_url)) },
+        isError = showError,
+        supportingText = {
+            Text(
+                text = if (touched && invalid != null) {
+                    dohSupportingText(invalid.reason)
+                } else {
+                    stringResource(R.string.settings_dns_doh_hint)
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+    )
+}
+
+@Composable
+private fun dohSupportingText(reason: DohUrl.Reason): String = when (reason) {
+    DohUrl.Reason.EMPTY -> stringResource(R.string.settings_dns_error_empty)
+    DohUrl.Reason.NOT_HTTPS -> stringResource(R.string.settings_dns_error_https)
+    DohUrl.Reason.NO_HOST -> stringResource(R.string.settings_dns_error_host)
+}
+
+@Composable
+private fun HwidValueField(
+    value: String,
+    @StringRes labelRes: Int,
+    touched: Boolean,
+    onValueChange: (String) -> Unit,
+    onTouched: () -> Unit,
+    onFocusLost: () -> Unit,
+) {
+    val validation = Hwid.validate(value)
+    val showError = touched && validation is Hwid.Validation.Invalid
+    // The focus tracker must survive recompositions (every keystroke
+    // recomposes this field), so callbacks are read through updated state
+    // instead of being remember keys.
+    val currentOnTouched by rememberUpdatedState(onTouched)
+    val currentOnFocusLost by rememberUpdatedState(onFocusLost)
+    val focusModifier = remember {
+        // FocusLossTracker fires only on focused -> unfocused: onFocusChanged
+        // also reports Inactive on attach, which is not a user interaction.
+        val tracker = FocusLossTracker {
+            currentOnTouched()
+            currentOnFocusLost()
+        }
+        Modifier.onFocusChanged { focusState -> tracker.onFocusChanged(focusState.isFocused) }
+    }
+    val invalid = validation is Hwid.Validation.Invalid
+    OutlinedTextField(
+        value = value,
+        onValueChange = {
+            onTouched()
+            onValueChange(it)
+        },
+        label = { Text(stringResource(labelRes)) },
+        isError = showError,
+        supportingText = {
+            Text(
+                text = if (showError) {
+                    hwidSupportingText(validation)
+                } else {
+                    stringResource(R.string.settings_hwid_hint)
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .then(focusModifier),
+    )
+}
+
+@Composable
+private fun hwidSupportingText(validation: Hwid.Validation): String = when (validation) {
+    is Hwid.Validation.Invalid -> when (validation.reason) {
+        Hwid.Reason.EMPTY -> stringResource(R.string.settings_hwid_error_empty)
+        Hwid.Reason.TOO_LONG -> stringResource(R.string.settings_hwid_error_too_long)
+        Hwid.Reason.NON_ASCII -> stringResource(R.string.settings_hwid_error_non_ascii)
+        Hwid.Reason.FORBIDDEN_CHARACTER -> stringResource(R.string.settings_hwid_error_forbidden)
+    }
+
+    Hwid.Validation.Valid -> stringResource(R.string.settings_hwid_hint)
+}
+
+@Composable
+private fun hwidPreviewText(resolution: HwidResolution, gateInvalid: Boolean): String =
+    when (resolution) {
+        is HwidResolution.Resolved -> resolution.hwid
+        HwidResolution.MissingAndroidId ->
+            stringResource(R.string.settings_hwid_preview_unavailable)
+
+        HwidResolution.InvalidValue -> if (gateInvalid) {
+            stringResource(R.string.settings_hwid_preview_invalid)
+        } else {
+            // Nothing was typed yet: a dash is not an error message.
+            HWID_PREVIEW_PENDING
+        }
+    }
+
+private const val HWID_PREVIEW_PENDING = "—"
+
+@Composable
+private fun NoticeBanner(@StringRes messageRes: Int, onDismiss: () -> Unit) {
+    Banner(
+        messageRes = messageRes,
+        onDismiss = onDismiss,
+        container = MaterialTheme.colorScheme.secondaryContainer,
+        content = MaterialTheme.colorScheme.onSecondaryContainer,
+        assertive = false,
+    )
+}
+
+@Composable
+private fun Banner(
+    @StringRes messageRes: Int,
+    onDismiss: () -> Unit,
+    container: androidx.compose.ui.graphics.Color,
+    content: androidx.compose.ui.graphics.Color,
+    assertive: Boolean,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = container,
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics {
+                liveRegion = if (assertive) LiveRegionMode.Assertive else LiveRegionMode.Polite
+            },
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(messageRes),
+                style = MaterialTheme.typography.bodyMedium,
+                color = content,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.error_banner_dismiss))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    title: String,
+    summary: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    divider: Boolean = true,
+) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+                .padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = title, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = checked, onCheckedChange = null)
+        }
+        if (divider) HorizontalDivider()
+    }
+}
+
+/** Tappable settings row that runs an action instead of toggling a value. */
+@Composable
+private fun ActionRow(
+    @StringRes titleRes: Int,
+    summary: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    divider: Boolean = true,
+) {
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button, onClick = onClick)
+                // One focus stop: the icon and both texts are one button.
+                .semantics(mergeDescendants = true) {}
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = stringResource(titleRes), style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (divider) HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+    }
+}
+// Above one parallel probe wave the full-auto check visibly stretches.
+private const val AUTO_MODE_MANY_SERVERS = 16
+
+// Discrete Slider steps: number of stops strictly between the range ends.
+private const val MTU_STEPS = (AppSettings.MTU_MAX - AppSettings.MTU_MIN) / 10 - 1
+private const val CHECK_TIMEOUT_STEPS =
+    AppSettings.CHECK_TIMEOUT_MAX - AppSettings.CHECK_TIMEOUT_MIN - 1
+private const val MAX_ATTEMPTS_STEPS =
+    AppSettings.MAX_ATTEMPTS_MAX - AppSettings.MAX_ATTEMPTS_MIN - 1
+private const val MUX_CONCURRENCY_STEPS =
+    AppSettings.MUX_CONCURRENCY_MAX - AppSettings.MUX_CONCURRENCY_MIN - 1
+
+// Keepalive slider moves in 5 s steps over the 10..120 s range.
+private const val KEEPALIVE_STEP_SECONDS = 5
+private const val KEEPALIVE_STEPS =
+    (AppSettings.KEEPALIVE_MAX - AppSettings.KEEPALIVE_MIN) / KEEPALIVE_STEP_SECONDS - 1

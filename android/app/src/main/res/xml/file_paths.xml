@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Diagnostics reports are written to cacheDir/diagnostics and shared
+         through FileProvider with a one-shot read grant. -->
+    <cache-path name="diagnostics" path="diagnostics/" />
+    <!-- QR codes exported/captured for import and sharing. -->
+    <cache-path name="qr" path="qr/" />
+</paths>

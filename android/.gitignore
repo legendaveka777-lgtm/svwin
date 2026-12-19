@@ -1,0 +1,8 @@
+/.gradle
+/build
+/app/build
+/local.properties
+/.kotlin
+
+# x86_64 JNI lib is a local emulator debug artifact built from crates/svwin-jni
+/app/src/main/jniLibs/x86_64/

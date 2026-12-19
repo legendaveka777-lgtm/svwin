@@ -1,0 +1,44 @@
+[package]
+name = "svwin-jni"
+description = "JNI-граница для Android: startVpn/stop/stats."
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# jemalloc is the Android release default ();
+# the dependency and the `#[global_allocator]` are both gated on
+# `target_os = "android"`, so host builds/tests never see it.
+# `--no-default-features` builds the .so on the system allocator.
+default = ["allocator-jemalloc"]
+allocator-mimalloc = ["dep:mimalloc"]
+allocator-jemalloc = ["dep:tikv-jemallocator"]
+allocator-snmalloc = ["dep:snmalloc-rs"]
+
+[dependencies]
+base64 = "0.23.1"
+jni = "0.21"
+log = "0.4"
+regex = "1"
+serde_json = "1.0.157"
+svwin-core = { path = "../svwin-core", version = "0.1.0" }
+svwin-identity = { path = "../svwin-identity", version = "0.1.0" }
+svwin-proto = { path = "../svwin-proto", version = "0.1.0" }
+svwin-subscription = { path = "../svwin-subscription", version = "0.1.0" }
+svwin-transport = { path = "../svwin-transport", version = "0.1.0" }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+url = "2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+mimalloc = { version = "0.1", optional = true }
+tikv-jemallocator = { version = "0.8", optional = true }
+snmalloc-rs = { version = "0.7", optional = true }
+# The Android certificate verifier needs the application context; the
+# rustls-platform-verifier release is built on jni 0.22 while this crate
+# uses jni 0.21, so the init bridge passes raw JNI pointers between them.
+jni022 = { package = "jni", version = "0.22" }
+rustls-platform-verifier = "0.7.1"

@@ -1,0 +1,15 @@
+/target
+/dist/
+/android/.gradle
+/android/build
+.android-sdk
+*.apk
+*.aab
+*.idsig
+research/apk/*.apk
+research/apk/*.dex
+*.keystore
+*.jks
+
+# Release artifacts from scripts/release-apk.sh
+dist/

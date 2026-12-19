@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/svwin-core",
+    "crates/svwin-identity",
+    "crates/svwin-proto",
+    "crates/svwin-transport",
+    "crates/svwin-subscription",
+    "crates/svwin-jni",
+    "crates/svwin-bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+
+# Release profile tuned on the bench suite ():
+# fat LTO + a single codegen unit lets LLVM inline across crates on the CPU-bound
+# crypto/framing/stack paths; panic=abort drops unwind tables (smaller binary,
+# no landing pads on hot paths). Tests keep the dev profile (unwind), so
+# `cargo test` is unaffected; only release artefacts abort on panic.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+# Android JNI library only (scripts/release-apk.sh builds it with
+# `--profile android-release`): the cdylib must unwind so that
+# `svwin-jni::jni_guard` can catch panics at the FFI boundary and turn them
+# into Java exceptions (contracts/jni.md). Under the release profile's
+# panic=abort that guard is dead code and any panic in the graph aborts the
+# app process instead (). Desktop release artefacts keep panic=abort.
+[profile.android-release]
+inherits = "release"
+panic = "unwind"
