@@ -32,7 +32,7 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
  *
  * The HWID values (custom and preset) are secrets: they are only stored
  * encrypted through [SecretCipher] (Android Keystore in production,
- * docs/design/security.md SEC-HWID-20). Every blob is bound to its purpose
+ *). Every blob is bound to its purpose
  * with AAD, so `hwid_value` and `hwid_preset_value` cannot be swapped.
  * Plaintext or pre-AAD values written by older versions are migrated in place
  * on the first read. If the settings file is corrupt, the Keystore is
@@ -237,6 +237,10 @@ class SettingsRepository internal constructor(
         editSafely { it[KEY_WHITELIST_LAST_RESORT] = enabled }
     }
 
+    suspend fun setWhitelistOnMobile(enabled: Boolean) {
+        editSafely { it[KEY_WHITELIST_ON_MOBILE] = enabled }
+    }
+
     private suspend fun setSecret(
         valueKey: Preferences.Key<String>,
         errorKey: Preferences.Key<Boolean>,
@@ -371,7 +375,7 @@ class SettingsRepository internal constructor(
             healthCheck = this[KEY_HEALTH_CHECK] ?: false,
             watchdog = this[KEY_WATCHDOG] ?: true,
             mtu = AppSettings.normalizeMtu(this[KEY_MTU] ?: AppSettings.DEFAULT_MTU),
-            // A stored MTU without a mode is the pre-T141 explicit slider
+            // A stored MTU without a mode is the pre-release explicit slider
             // value: keep it manual instead of silently overriding the user.
             mtuMode = when {
                 this[KEY_MTU_MODE] != null -> MtuMode.fromStorage(this[KEY_MTU_MODE])
@@ -406,6 +410,7 @@ class SettingsRepository internal constructor(
             autoModeConsiderSpeed = this[KEY_AUTO_MODE_CONSIDER_SPEED] ?: true,
             whitelistMarker = this[KEY_WHITELIST_MARKER] ?: ServerWhitelist.DEFAULT_MARKER,
             whitelistLastResort = this[KEY_WHITELIST_LAST_RESORT] ?: true,
+            whitelistOnMobile = this[KEY_WHITELIST_ON_MOBILE] ?: true,
         )
     }
 
@@ -438,7 +443,7 @@ class SettingsRepository internal constructor(
         val body = stored.removePrefix(ENC_PREFIX)
         val separator = body.indexOf(':')
         if (separator < 0) {
-            // First T40 revision: ciphertext without an AAD purpose.
+            // First  revision: ciphertext without an AAD purpose.
             return try {
                 StoredValue.Legacy(cipher.decryptLegacy(Base64.decode(body)))
             } catch (error: SecretCipherException) {
@@ -515,7 +520,7 @@ class SettingsRepository internal constructor(
         val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val KEY_IPV6_MODE = stringPreferencesKey("ipv6_mode")
 
-        /** Legacy boolean of T99; read once for the migration, then removed. */
+        /** Legacy boolean of ; read once for the migration, then removed. */
         val KEY_IPV6_TUNNEL = booleanPreferencesKey("ipv6_tunnel")
         val KEY_IPV6_CAPABILITY = stringPreferencesKey("ipv6_capability")
         val KEY_HEALTH_CHECK = booleanPreferencesKey("health_check")
@@ -542,5 +547,6 @@ class SettingsRepository internal constructor(
         val KEY_AUTO_MODE_CONSIDER_SPEED = booleanPreferencesKey("auto_mode_consider_speed")
         val KEY_WHITELIST_MARKER = stringPreferencesKey("whitelist_marker")
         val KEY_WHITELIST_LAST_RESORT = booleanPreferencesKey("whitelist_last_resort")
+        val KEY_WHITELIST_ON_MOBILE = booleanPreferencesKey("whitelist_on_mobile")
     }
 }

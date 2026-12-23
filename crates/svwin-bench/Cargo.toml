@@ -125,6 +125,10 @@ name = "udp_batching"
 harness = false
 
 [[bench]]
+name = "socks_udp"
+harness = false
+
+[[bench]]
 name = "gso_variants"
 harness = false
 
@@ -161,6 +165,7 @@ svwin-core = { path = "../svwin-core", version = "0.1.0", features = [
 # tournament: the example drives the real server against a mock VLESS peer.
 # Default features only pull the global allocator into the desktop binaries;
 # benches install their own allocator, so the allocator crates are skipped.
+svwin-desktop = { path = "../svwin-desktop", version = "0.1.0", default-features = false }
 svwin-proto = { path = "../svwin-proto", version = "0.1.0" }
 svwin-subscription = { path = "../svwin-subscription", version = "0.1.0" }
 # The parity harness talks to the oracle's self-signed TLS inbounds; the

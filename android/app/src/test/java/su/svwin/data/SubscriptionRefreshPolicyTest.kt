@@ -2,6 +2,7 @@ package su.svwin.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -87,5 +88,54 @@ class SubscriptionRefreshPolicyTest {
         val now = 5_000L
         assertEquals(now + minute, SubscriptionRefreshPolicy.nextAfterFailure(now, 1))
         assertEquals(now + 2 * minute, SubscriptionRefreshPolicy.nextAfterFailure(now, 2))
+    }
+
+    @Test
+    fun recordOverloadsUseTheRecordsOwnValues() {
+        val now = 10 * hour
+        val record = SubscriptionRecord(
+            id = "r",
+            loaded = LoadedSubscription(meta = SubscriptionMeta(updateIntervalHours = 2)),
+            updatedAt = now - 3 * hour,
+            nextRefreshAtMillis = now + minute,
+            refreshFailures = 2,
+        )
+        assertFalse(SubscriptionRefreshPolicy.isDue(record, now, hasNetwork = true))
+        assertTrue(SubscriptionRefreshPolicy.isDue(record, now + minute, hasNetwork = true))
+        // Overdue but offline: deferred, not dropped.
+        assertFalse(SubscriptionRefreshPolicy.isDue(record, now + minute, hasNetwork = false))
+        assertEquals(now + minute, SubscriptionRefreshPolicy.effectiveNextDue(record))
+        assertEquals(now + 2 * hour, SubscriptionRefreshPolicy.nextAfterSuccess(record, now, 0.0))
+    }
+
+    @Test
+    fun dueRecordsFiltersEachRecordByItsOwnSchedule() {
+        val now = 100_000L
+        val due = SubscriptionRecord(id = "due", updatedAt = now - hour, nextRefreshAtMillis = now - 1)
+        val later = SubscriptionRecord(id = "later", updatedAt = now - hour, nextRefreshAtMillis = now + 1)
+
+        assertEquals(
+            listOf(due),
+            SubscriptionRefreshPolicy.dueRecords(listOf(due, later), now, hasNetwork = true),
+        )
+        assertTrue(
+            SubscriptionRefreshPolicy.dueRecords(listOf(due, later), now, hasNetwork = false).isEmpty(),
+        )
+    }
+
+    @Test
+    fun effectiveNextDueFallsBackToTheFetchTime() {
+        val updatedAt = 1_000L
+        val record = SubscriptionRecord(id = "r", updatedAt = updatedAt)
+
+        assertEquals(
+            SubscriptionRefreshPolicy.nextAfterSuccess(
+                updatedAt,
+                null,
+                SubscriptionRefreshPolicy.jitterFractionFromSeed(updatedAt),
+            ),
+            SubscriptionRefreshPolicy.effectiveNextDue(record),
+        )
+        assertNull(SubscriptionRefreshPolicy.effectiveNextDue(SubscriptionRecord(id = "empty")))
     }
 }

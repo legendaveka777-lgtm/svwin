@@ -393,6 +393,189 @@ class AutoSelectorTest {
     }
 
     @Test
+    fun aTcpOnlyNormalAnswerOpensTheWhitelistPool() = runTest {
+        val probed = mutableListOf<String>()
+        AutoSelector.install { servers, _, _, _, _ ->
+            probed += servers.map { it.tag }
+            if (servers.any { it.tag == "normal" }) {
+                AutoChoice(tag = "normal", usedFallback = false, realAnswer = false)
+            } else {
+                AutoChoice(tag = "wl", usedFallback = false, realAnswer = true)
+            }
+        }
+
+        val choice = AutoSelector.choose(
+            settings = AppSettings(autoModeFull = true, autoModeConsiderSpeed = false),
+            subscription = subscriptionOf(
+                listOf(server("normal", "🇩🇪 Германия"), server("wl", "🏳️ Россия")),
+            ),
+            networkAvailable = true,
+            networkKey = "wifi",
+        )
+
+        // TCP answered but the tunnel did not open: the whitelist pool is the
+        // one that may still work, and its real answer wins.
+        assertEquals("wl", choice?.tag)
+        assertEquals(listOf("normal", "wl"), probed)
+    }
+
+    @Test
+    fun aRestrictedNetworkProbesOnlyTheWhitelistPool() = runTest {
+        val probed = mutableListOf<String>()
+        installCountingSelector(probed) { PingState.Ok(50) }
+
+        val choice = AutoSelector.choose(
+            settings = AppSettings(autoModeFull = true, autoModeConsiderSpeed = false),
+            subscription = subscriptionOf(
+                listOf(server("normal", "🇩🇪 Германия"), server("wl", "🏳️ Россия")),
+            ),
+            networkAvailable = true,
+            networkKey = "cellular",
+            networkRestricted = true,
+        )
+
+        assertEquals("wl", choice?.tag)
+        assertEquals(listOf("wl.example.com"), probed)
+    }
+
+    @Test
+    fun aRestrictedNetworkWithoutWhitelistServersKeepsTheStoredServer() = runTest {
+        AutoSelector.install { _, _, _, _, _ -> error("must not probe") }
+
+        val choice = AutoSelector.choose(
+            settings = AppSettings(autoModeFull = true),
+            subscription = subscriptionOf(
+                listOf(server("a", "🇩🇪 Германия"), server("b", "🇵🇱 Польша")),
+            ),
+            networkAvailable = true,
+            networkKey = "cellular",
+            networkRestricted = true,
+        )
+
+        assertNull(choice)
+    }
+
+    @Test
+    fun aRestrictedWhitelistFallbackIsReportedAsNothing() = runTest {
+        AutoSelector.install { _, selectedTag, _, _, _ ->
+            AutoChoice(tag = selectedTag ?: "w", usedFallback = true)
+        }
+
+        val choice = AutoSelector.choose(
+            settings = AppSettings(autoModeFull = true),
+            subscription = subscriptionOf(
+                listOf(server("normal", "🇩🇪 Германия"), server("w", "🏳️ Россия")),
+            ),
+            networkAvailable = true,
+            networkKey = "cellular",
+            networkRestricted = true,
+        )
+
+        // A fallback is not a measured server: the stored one is kept.
+        assertNull(choice)
+    }
+
+    @Test
+    fun aRestrictedTcpOnlyWhitelistAnswerIsReportedAsNothing() = runTest {
+        AutoSelector.install { _, _, _, _, _ ->
+            AutoChoice(tag = "w", usedFallback = false, realAnswer = false)
+        }
+
+        val choice = AutoSelector.choose(
+            settings = AppSettings(autoModeFull = true),
+            subscription = subscriptionOf(
+                listOf(server("normal", "🇩🇪 Германия"), server("w", "🏳️ Россия")),
+            ),
+            networkAvailable = true,
+            networkKey = "cellular",
+            networkRestricted = true,
+        )
+
+        assertNull(choice)
+    }
+
+    @Test
+    fun aRestrictedCellularNetworkWithTheToggleProbesAllServers() = runTest {
+        val probed = mutableListOf<String>()
+        installCountingSelector(probed) { host ->
+            if (host.startsWith("wl")) PingState.Ok(5) else PingState.Ok(100)
+        }
+
+        val choice = AutoSelector.choose(
+            settings = AppSettings(autoModeFull = true, autoModeConsiderSpeed = false),
+            subscription = subscriptionOf(
+                listOf(server("normal", "🇩🇪 Германия"), server("wl", "🏳️ Россия")),
+            ),
+            networkAvailable = true,
+            networkKey = "cellular",
+            networkRestricted = true,
+            mobileNetwork = true,
+        )
+
+        // The mobile toggle includes the whitelist on a restricted link too.
+        assertEquals("wl", choice?.tag)
+        assertEquals(setOf("normal.example.com", "wl.example.com"), probed.toSet())
+    }
+
+    @Test
+    fun aCellularNetworkWithTheToggleProbesTheWhitelistTogether() = runTest {
+        val probed = mutableListOf<String>()
+        installCountingSelector(probed) { host ->
+            if (host.startsWith("wl")) PingState.Ok(5) else PingState.Ok(100)
+        }
+
+        val choice = AutoSelector.choose(
+            settings = AppSettings(autoModeFull = true, autoModeConsiderSpeed = false),
+            subscription = subscriptionOf(
+                listOf(server("normal", "🇩🇪 Германия"), server("wl", "🏳️ Россия")),
+            ),
+            networkAvailable = true,
+            networkKey = "cellular",
+            mobileNetwork = true,
+        )
+
+        // One pool: the faster whitelist server wins instead of waiting for
+        // the normal sweep to fail.
+        assertEquals("wl", choice?.tag)
+        assertEquals(setOf("normal.example.com", "wl.example.com"), probed.toSet())
+    }
+
+    @Test
+    fun aCellularNetworkWithTheToggleOffKeepsTheNormalPoolFirst() = runTest {
+        val probed = mutableListOf<String>()
+        installCountingSelector(probed) { PingState.Ok(50) }
+
+        val choice = AutoSelector.choose(
+            settings = AppSettings(
+                autoModeFull = true,
+                autoModeConsiderSpeed = false,
+                whitelistOnMobile = false,
+            ),
+            subscription = subscriptionOf(
+                listOf(server("normal", "🇩🇪 Германия"), server("wl", "🏳️ Россия")),
+            ),
+            networkAvailable = true,
+            networkKey = "cellular",
+            mobileNetwork = true,
+        )
+
+        assertEquals("normal", choice?.tag)
+        assertEquals(listOf("normal.example.com"), probed)
+    }
+
+    @Test
+    fun theTwoPoolBudgetsFitTheHardTimeout() {
+        val normal = AutoSelector.normalBudgetMs(39, considerSpeed = true)
+
+        assertEquals(AutoSelector.AUTO_NORMAL_BUDGET_MAX_MS, normal)
+        val whitelist = AutoSelector.whitelistBudgetMs(normal)
+        assertTrue(whitelist >= AutoSelector.AUTO_WHITELIST_MIN_BUDGET_MS)
+        assertTrue(
+            normal + whitelist + AutoSelector.AUTO_BUDGET_MARGIN_MS <= AutoSelector.TIMEOUT_MS,
+        )
+    }
+
+    @Test
     fun aWhitelistPoolWithoutAnswerKeepsTheNormalFallback() = runTest {
         var calls = 0
         AutoSelector.install { servers, selectedTag, _, _, _ ->

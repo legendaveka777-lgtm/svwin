@@ -271,7 +271,8 @@ object VpnSession {
         if (subscription.selectableOutbounds.size <= 1) return null
         val previous = VpnState.status.value
         if (previous != VpnStatus.DISCONNECTED && previous != VpnStatus.ERROR) return null
-        if (!hasInternetNetwork(context)) {
+        val network = networkState(context)
+        if (network == NetworkState.UNAVAILABLE) {
             DiagnosticsRepository.record(
                 "connect",
                 "auto mode skipped: no network, using stored server",
@@ -279,6 +280,9 @@ object VpnSession {
             )
             return null
         }
+        // A network that exists but is not validated (captive portal, mobile
+        // whitelist) gets only the provider's whitelist pool, not a full sweep.
+        val restricted = network == NetworkState.RESTRICTED
         VpnState.autoFallback.value = false
         VpnState.status.value = VpnStatus.CHECKING
         var chosen: String? = null
@@ -288,12 +292,20 @@ object VpnSession {
                 subscription = subscription,
                 networkAvailable = true,
                 networkKey = currentNetworkKey(context),
+                networkRestricted = restricted,
+                mobileNetwork = isCellularNetwork(context),
             ) { progress ->
-                if (generation == gate.current()) VpnState.autoProgress.value = progress
+                if (generation == gate.current()) {
+                    VpnState.autoProgress.value = progress.copy(restricted = restricted)
+                }
             }
             if (choice != null) {
-                chosen = choice.tag
+                // A fallback choice is the stored server, not a measured one:
+                // overriding with it would replace a manual selection with the
+                // first server of the list. Keep the stored selection and only
+                // warn.
                 VpnState.autoFallback.value = choice.usedFallback
+                if (!choice.usedFallback) chosen = choice.tag
                 DiagnosticsRepository.record(
                     "connect",
                     "auto mode: ${if (choice.usedFallback) "fallback to" else "selected"} " +

@@ -22,4 +22,16 @@ class ConnectActionTest {
         labels.forEach { assertNotEquals(0, it) }
         assertEquals(ConnectAction.entries.size, labels.toSet().size)
     }
+
+    @Test
+    fun pingsAreRefreshedOnlyWhileVisibleOfflineAndNotConnected() {
+        assertEquals(60_000L, PING_REFRESH_INTERVAL_MS)
+        assertEquals(true, shouldRefreshPings(visible = true, connected = false, networkAvailable = true))
+        // A connected tunnel is never pinging its own servers.
+        assertEquals(false, shouldRefreshPings(visible = true, connected = true, networkAvailable = true))
+        // No network: the probe would only burn its timeouts.
+        assertEquals(false, shouldRefreshPings(visible = true, connected = false, networkAvailable = false))
+        // Screen left: the ticker is cancelled.
+        assertEquals(false, shouldRefreshPings(visible = false, connected = false, networkAvailable = true))
+    }
 }

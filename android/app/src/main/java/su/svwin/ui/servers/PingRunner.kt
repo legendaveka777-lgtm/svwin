@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import su.svwin.core.NativeCore
 import su.svwin.data.OutboundEndpoint
@@ -112,9 +113,11 @@ class PingPool(
     private val tcpProbe: TcpProbe? = null,
     private val parallel: Int = MAX_PARALLEL,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val tcpAttempts: Int = TCP_ATTEMPTS,
 ) {
     init {
         require(parallel > 0) { "parallel must be positive" }
+        require(tcpAttempts > 0) { "tcpAttempts must be positive" }
     }
 
     suspend fun run(targets: List<PingTarget>, onResult: (String, PingState) -> Unit) =
@@ -123,7 +126,14 @@ class PingPool(
             targets.map { target ->
                 async(dispatcher) {
                     semaphore.withPermit {
-                        val baseline = tcpProbe?.tcp(target.host, target.port)
+                        // Several handshakes, warmup dropped, median kept: one
+                        // TCP sample is a noisy estimate of the server RTT and
+                        // used to decide the «best» server on its own.
+                        val baseline = tcpProbe?.let { tcp ->
+                            aggregateTcpSamples(
+                                List(tcpAttempts) { tcp.tcp(target.host, target.port) },
+                            )
+                        }
                         if (baseline is PingState.Ok) onResult(target.key, baseline)
                         val state = probe.ping(target.host, target.port, target.raw)
                         onResult(target.key, state)
@@ -140,6 +150,9 @@ class PingPool(
          */
         const val MAX_PARALLEL = 16
 
+        /** TCP handshakes per server; the first one is a discarded warmup. */
+        const val TCP_ATTEMPTS = 3
+
         /**
          * Budget of the real probe. 5 s covers a TLS/REALITY handshake plus
          * the HTTP round trip on a high-RTT server.
@@ -151,6 +164,12 @@ class PingPool(
          * server keeps the row honest: no answer, no latency.
          */
         const val TCP_TIMEOUT_MS = 3_000L
+
+        /**
+         * Budget of one whole run. Results that arrived are kept; probes still
+         * in flight are cancelled so no row stays «Checking» forever.
+         */
+        const val MAX_RUN_MS = 30_000L
     }
 }
 
@@ -178,6 +197,44 @@ fun pingTargets(
  */
 fun mergePingResult(previous: PingState?, next: PingState): PingState =
     if (next is PingState.Failed && previous is PingState.Ok) previous else next
+
+/** Median of [samples] (mean of the two middle values for an even count). */
+fun medianLatency(samples: List<Long>): Long? {
+    if (samples.isEmpty()) return null
+    val sorted = samples.sorted()
+    val middle = sorted.size / 2
+    return if (sorted.size % 2 == 1) {
+        sorted[middle]
+    } else {
+        sorted[middle - 1] + (sorted[middle] - sorted[middle - 1]) / 2
+    }
+}
+
+/**
+ * One TCP answer from several handshakes: the first attempt is a warmup
+ * (DNS resolution, route lookup) and is dropped, the rest is aggregated by
+ * median. The answered values are kept in [PingState.Ok.tcpSamples] (jitter
+ * for the rating) and the median is both [PingState.Ok.ms] and
+ * [PingState.Ok.tcpMs]. When every attempt failed the last failure is kept, so
+ * a timeout stays a timeout instead of becoming a generic error.
+ */
+fun aggregateTcpSamples(samples: List<PingState>): PingState {
+    if (samples.isEmpty()) return PingState.Failed(PingFailure.ERROR)
+    val answered = samples.drop(1)
+        .filterIsInstance<PingState.Ok>()
+        .ifEmpty { samples.filterIsInstance<PingState.Ok>() }
+    if (answered.isEmpty()) {
+        return samples.lastOrNull { it is PingState.Failed } ?: samples.last()
+    }
+    val latencies = answered.map { it.ms }
+    val median = medianLatency(latencies) ?: answered.first().ms
+    return PingState.Ok(
+        ms = median,
+        tcpMs = median,
+        realFailure = PingFailure.NOT_PROBED,
+        tcpSamples = latencies,
+    )
+}
 
 /**
  * Ping state for a server list: runs [PingPool] over the outbounds, exposes
@@ -265,10 +322,15 @@ class PingController(
         _running.value = true
         job = scope.launch {
             try {
-                pool.run(targets.values.toList()) { key, state ->
-                    // Late results of a superseded run are dropped.
-                    if (generation == token) {
-                        publish(key, state, targets[key]?.tag, aliases)
+                // One budget for the whole run: after it expires the already
+                // published results stay and the rest is cancelled (the
+                // finally below turns leftover «Checking» rows back to Idle).
+                withTimeoutOrNull(PingPool.MAX_RUN_MS) {
+                    pool.run(targets.values.toList()) { key, state ->
+                        // Late results of a superseded run are dropped.
+                        if (generation == token) {
+                            publish(key, state, targets[key]?.tag, aliases)
+                        }
                     }
                 }
             } catch (error: CancellationException) {

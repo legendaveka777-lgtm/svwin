@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,13 +26,24 @@ import su.svwin.data.ShareLinkBuilder
 import su.svwin.data.SubscriptionIdentity
 import su.svwin.data.SubscriptionLoadResult
 import su.svwin.data.SubscriptionOutbound
+import su.svwin.data.SubscriptionRefreshPolicy
 import su.svwin.data.SubscriptionState
 import su.svwin.data.SubscriptionUrl
+import su.svwin.data.SubscriptionsState
 import su.svwin.svwinApp
-import su.svwin.ui.qr.QrImages
+import su.svwin.ui.connect.PING_REFRESH_INTERVAL_MS
 import su.svwin.ui.connect.canResetConnectionState
+import su.svwin.ui.connect.shouldRefreshPings
+import su.svwin.ui.qr.QrImages
+import su.svwin.ui.subscriptions.SubscriptionImportController
+import su.svwin.ui.subscriptions.SubscriptionImportState
+import su.svwin.vpn.AutoSelector
 import su.svwin.vpn.HealthState
+import su.svwin.vpn.NetworkState
 import su.svwin.vpn.VpnState
+import su.svwin.vpn.VpnStatus
+import su.svwin.vpn.currentNetworkKey
+import su.svwin.vpn.networkState
 
 class ServersViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -39,7 +52,13 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     private val subscriptionRepository = stores.subscriptionRepository
     private val pingController = PingController(viewModelScope)
     private var pingedSignature: String? = null
+    private var screenVisible = false
+    private var refreshJob: Job? = null
 
+    /** Every saved subscription: the subscription cards read this. */
+    val subscriptions: StateFlow<SubscriptionsState> = stores.subscriptions
+
+    /** Active-subscription projection: the server list reads this. */
     val state: StateFlow<SubscriptionState> = stores.subscription
 
     /** UI settings this screen reads (compact list). */
@@ -70,62 +89,182 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     private val _exportDialog = MutableStateFlow<ExportDialogState?>(null)
     val exportDialog: StateFlow<ExportDialogState?> = _exportDialog.asStateFlow()
 
-    private val dialogController = SubscriptionDialogController(
+    /** Ids of subscriptions whose manual refresh runs right now. */
+    private val _refreshingIds = MutableStateFlow<Set<String>>(emptySet())
+    val refreshingIds: StateFlow<Set<String>> = _refreshingIds.asStateFlow()
+
+    /** Per-subscription refresh error, keyed by subscription id. */
+    private val _subscriptionErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val subscriptionErrors: StateFlow<Map<String, String>> = _subscriptionErrors.asStateFlow()
+
+    private val importController = SubscriptionImportController(
         scope = viewModelScope,
         loader = { rawUrl -> loadInput(rawUrl) },
         saver = { url, subscription, rawJson ->
-            saveSubscription(url, subscription, rawJson)
+            persistSubscription(url, subscription, rawJson, existingId = null, makeActive = true)
         },
     )
 
-    val dialog: StateFlow<SubscriptionDialogState> = dialogController.state
+    /** Add-subscription wizard: URL → review → done. */
+    val importWizard: StateFlow<SubscriptionImportState> = importController.state
 
     init {
         // A deep link received by MainActivity waits here until the Servers
-        // screen exists; it only prefills the dialog, never loads on its own.
+        // screen exists; it only prefills the wizard, never loads on its own.
         viewModelScope.launch {
             ImportInbox.pending.collect { text ->
                 if (text != null) {
                     ImportInbox.consume()
-                    dialogController.open(text)
+                    importController.open(text)
                 }
             }
         }
     }
 
-    fun refresh() {
-        if (_loading.value) return
+    // --- Wizard --------------------------------------------------------------
+
+    /** Opens the wizard; [prefill] comes from a QR scan or a deep link. */
+    fun openImportWizard(prefill: String? = null) {
+        importController.open(prefill)
+    }
+
+    fun dismissImportWizard() {
+        importController.dismiss()
+    }
+
+    fun onWizardUrlChange(value: String) {
+        importController.onUrlChange(value)
+    }
+
+    fun loadWizardPreview() {
+        importController.load()
+    }
+
+    fun retryWizardPreview() {
+        importController.retry()
+    }
+
+    fun editWizardUrl() {
+        importController.editUrl()
+    }
+
+    fun saveWizard() {
+        importController.save()
+    }
+
+    // --- Subscriptions -------------------------------------------------------
+
+    /** Re-fetches one subscription and stores it into its own record. */
+    fun refreshSubscription(id: String) {
+        if (id in _refreshingIds.value) return
+        _refreshingIds.update { it + id }
+        _subscriptionErrors.update { it - id }
         _loading.value = true
-        _error.value = null
         viewModelScope.launch {
             try {
-                // Read the store first: the StateFlow initial value is empty
-                // on the first frame and must not be taken for "no subscription".
-                val savedUrl = subscriptionRepository.state.first().url
-                if (savedUrl == null) {
-                    openDialog()
+                val record = subscriptionRepository.subscriptions.first()
+                    .records.firstOrNull { it.id == id }
+                val url = record?.url
+                if (record == null || url == null) {
+                    _subscriptionErrors.update {
+                        it + (id to getApplication<Application>().getString(
+                            R.string.subscription_storage_read_error,
+                        ))
+                    }
                     return@launch
                 }
-                when (val outcome = loadInput(savedUrl)) {
+                val oldTags = record.selectableOutbounds.map { it.tag }.toSet()
+                when (val outcome = loadForPreview(url)) {
                     is SubscriptionLoadOutcome.Loaded -> {
-                        val saveError = saveSubscription(
-                            savedUrl,
-                            outcome.subscription,
-                            outcome.rawJson,
+                        val saveError = persistSubscription(
+                            url = url,
+                            subscription = outcome.subscription,
+                            rawJson = outcome.rawJson,
+                            existingId = id,
+                            makeActive = false,
                         )
-                        if (saveError != null) _error.value = saveError
+                        if (saveError != null) {
+                            _subscriptionErrors.update { it + (id to saveError) }
+                            scheduleRefreshFailure(id, record.refreshFailures)
+                        } else {
+                            val fresh = subscriptionRepository.subscriptions.first()
+                            val updated = fresh.records.firstOrNull { it.id == id }
+                            val newTags = updated?.selectableOutbounds?.map { it.tag }?.toSet()
+                            if (fresh.active?.id == id && oldTags != newTags) {
+                                resetDerivedState()
+                            }
+                        }
                     }
 
-                    is SubscriptionLoadOutcome.Failed -> _error.value = outcome.message
+                    is SubscriptionLoadOutcome.Failed -> {
+                        _subscriptionErrors.update { it + (id to outcome.message) }
+                        scheduleRefreshFailure(id, record.refreshFailures)
+                    }
                 }
             } finally {
-                _loading.value = false
+                _refreshingIds.update { it - id }
+                _loading.value = _refreshingIds.value.isNotEmpty()
+            }
+        }
+    }
+
+    /** Switches the active subscription, resetting stale selection state. */
+    fun selectSubscription(id: String) {
+        viewModelScope.launch {
+            val previous = subscriptions.value.active?.id
+            subscriptionRepository.selectSubscription(id)
+            if (previous != id) {
+                resetDerivedState()
+                resetConnectionState()
+            }
+            val record = subscriptionRepository.subscriptions.first()
+                .records.firstOrNull { it.id == id }
+            if (record != null && record.selectedTag == null) {
+                record.selectableOutbounds.firstOrNull { it.raw != null }
+                    ?.let { subscriptionRepository.selectServer(id, it.tag) }
+            }
+        }
+    }
+
+    /** Deletes one subscription; removing the active one resets the caches. */
+    fun removeSubscription(id: String) {
+        viewModelScope.launch {
+            val wasActive = subscriptions.value.active?.id == id
+            if (subscriptionRepository.removeSubscription(id) && wasActive) {
+                resetDerivedState()
+                resetConnectionState()
+            }
+            _subscriptionErrors.update { it - id }
+        }
+    }
+
+    /** Stores the chosen server of one subscription record. */
+    fun selectServer(subscriptionId: String, tag: String) {
+        viewModelScope.launch {
+            subscriptionRepository.selectServer(subscriptionId, tag)
+        }
+    }
+
+    // --- Active subscription / server list ----------------------------------
+
+    fun refresh() {
+        if (_loading.value) return
+        _error.value = null
+        viewModelScope.launch {
+            // Read the store first: the StateFlow initial value is empty on
+            // the first frame and must not be taken for "no subscription".
+            val active = subscriptionRepository.subscriptions.first().active
+            if (active == null) {
+                openImportWizard()
+            } else {
+                refreshSubscription(active.id)
             }
         }
     }
 
     fun select(tag: String) {
-        viewModelScope.launch { subscriptionRepository.select(tag) }
+        val activeId = subscriptions.value.active?.id ?: return
+        selectServer(activeId, tag)
     }
 
     /** Probes every server of the loaded subscription (bounded parallelism). */
@@ -141,6 +280,7 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
      * the «Тест пинга» button and by the ping filters.
      */
     fun testPingIfNeeded() {
+        if (networkState(getApplication()) == NetworkState.UNAVAILABLE) return
         val servers = state.value.selectableOutbounds
         if (servers.isEmpty()) return
         val targets = pingTargets(servers, state.value.selectedTag, PingTrigger.AUTO)
@@ -158,6 +298,42 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
         pingController.cancel()
     }
 
+    /**
+     * Tracks whether the screen is on screen. While it is, and the tunnel is
+     * not connected, the selected server is re-measured once a minute
+     * ([PING_REFRESH_INTERVAL_MS]); leaving the screen or connecting stops the
+     * ticker, coming back checks immediately when the data is stale.
+     */
+    fun setVisible(visible: Boolean) {
+        screenVisible = visible
+        if (!visible) {
+            stopRefreshLoop()
+            return
+        }
+        startRefreshLoop()
+    }
+
+    private fun startRefreshLoop() {
+        if (refreshJob?.isActive == true) return
+        refreshJob = viewModelScope.launch {
+            while (shouldRefreshNow()) {
+                testPingIfNeeded()
+                delay(PING_REFRESH_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun shouldRefreshNow(): Boolean = shouldRefreshPings(
+        visible = screenVisible,
+        connected = VpnState.status.value == VpnStatus.CONNECTED,
+        networkAvailable = networkState(getApplication()) != NetworkState.UNAVAILABLE,
+    )
+
+    private fun stopRefreshLoop() {
+        refreshJob?.cancel()
+        refreshJob = null
+    }
+
     fun toggleOnlyAvailable() {
         val next = !_onlyAvailable.value
         _onlyAvailable.update { next }
@@ -173,28 +349,6 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleGroup(title: String) {
         _collapsedGroups.update { toggleCollapsed(it, title) }
-    }
-
-    fun openDialog() {
-        // «+» adds a new subscription: an empty field, never the saved URL
-        // with its ready preview (that was an edit dialog in disguise, D7).
-        dialogController.open(null)
-    }
-
-    fun dismissDialog() {
-        dialogController.dismiss()
-    }
-
-    fun onUrlChange(value: String) {
-        dialogController.onUrlChange(value)
-    }
-
-    fun loadFromDialog() {
-        dialogController.load()
-    }
-
-    fun saveDialog() {
-        dialogController.save()
     }
 
     fun dismissError() {
@@ -231,7 +385,7 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** Confirms the scanned text and opens the subscription dialog prefilled. */
+    /** Confirms the scanned text and opens the wizard prefilled with it. */
     fun confirmImport() {
         val text = _importDialog.value.text.trim()
         if (text.isEmpty()) {
@@ -241,7 +395,7 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         _importDialog.value = ImportDialogState()
-        dialogController.open(text)
+        importController.open(text)
     }
 
     fun openExportDialog() {
@@ -257,6 +411,8 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     fun dismissExportDialog() {
         _exportDialog.value = null
     }
+
+    // --- Loading and persistence --------------------------------------------
 
     /**
      * Classifies dialog input: an https URL is fetched, share links are
@@ -339,28 +495,77 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** Persists a confirmed subscription and picks a first server if none is chosen. */
-    private suspend fun saveSubscription(
+    /**
+     * Persists one subscription and, for the wizard, makes it active, picks a
+     * first usable server and invalidates the caches of the replaced one.
+     * Returns a user-facing error, or `null` on success.
+     */
+    private suspend fun persistSubscription(
         url: String,
         subscription: LoadedSubscription,
         rawJson: String,
+        existingId: String?,
+        makeActive: Boolean,
     ): String? {
         val app = getApplication<Application>()
-        val error = subscriptionRepository.save(url, subscription, rawJson)
-        if (error != null) return error.localizedMessage(app)
+        val previousActiveUrl = subscriptions.value.active?.url
+        val result = subscriptionRepository.save(
+            url = url,
+            subscription = subscription,
+            rawJson = rawJson,
+            existingId = existingId,
+            makeActive = makeActive,
+        )
+        result.error?.let { return it.localizedMessage(app) }
+        if (!makeActive) return null
+        // A replaced subscription invalidates old speed samples, ping history
+        // and bandit posteriors: auto mode must measure the new list fresh
+        // instead of preferring a server that only scored well in the old one.
+        if (previousActiveUrl != null && previousActiveUrl != url) {
+            resetDerivedState()
+        }
         // The previous connection error names servers of the old subscription:
         // it and its diagnostics are stale now (D2).
+        resetConnectionState()
+        val savedId = result.id
+        if (savedId != null) {
+            val saved = subscriptionRepository.subscriptions.first()
+                .records.firstOrNull { it.id == savedId }
+            if (saved?.selectedTag == null) {
+                // Share-link entries have no raw record and cannot be used in config-v1.
+                val first = subscription.outbounds
+                    .firstOrNull { it.tag.isNotEmpty() && it.raw != null }
+                if (first != null) {
+                    subscriptionRepository.activateServer(savedId, first.tag)
+                }
+            }
+        }
+        return null
+    }
+
+    private suspend fun scheduleRefreshFailure(id: String, failures: Int) {
+        val next = failures + 1
+        subscriptionRepository.saveRefreshSchedule(
+            subscriptionId = id,
+            nextRefreshAtMillis = SubscriptionRefreshPolicy.nextAfterFailure(
+                nowMillis = System.currentTimeMillis(),
+                consecutiveFailures = next,
+            ),
+            consecutiveFailures = next,
+        )
+    }
+
+    /** Speed samples and bandit posteriors of the previous list are stale. */
+    private fun resetDerivedState() {
+        ServerSpeedStore.reset()
+        AutoSelector.installed?.reset()
+    }
+
+    private fun resetConnectionState() {
         if (canResetConnectionState(VpnState.status.value)) {
             VpnState.error.value = null
             VpnState.health.value = HealthState()
         }
-        if (subscriptionRepository.state.first().selectedTag == null) {
-            subscription.outbounds
-                // Share-link entries have no raw record and cannot be used in config-v1.
-                .firstOrNull { it.tag.isNotEmpty() && it.raw != null }
-                ?.let { subscriptionRepository.select(it.tag) }
-        }
-        return null
     }
 
     private fun urlErrorRes(reason: SubscriptionUrl.Reason): Int = when (reason) {
@@ -369,10 +574,13 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
         SubscriptionUrl.Reason.NO_HOST -> R.string.subscription_url_error_host
     }
 
+    /** Network + servers of one ping run; a changed network invalidates the cache. */
     private fun pingSignature(servers: List<SubscriptionOutbound>): String =
-        servers.joinToString("|") { "${it.tag}@${OutboundEndpoint.format(it.raw)}" }
+        currentNetworkKey(getApplication()) + "|" +
+            servers.joinToString("|") { "${it.tag}@${OutboundEndpoint.format(it.raw)}" }
 
     override fun onCleared() {
+        stopRefreshLoop()
         pingController.cancel()
         super.onCleared()
     }

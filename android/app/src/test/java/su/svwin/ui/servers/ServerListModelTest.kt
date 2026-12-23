@@ -53,15 +53,23 @@ class ServerListModelTest {
     }
 
     @Test
-    fun fasterTcpOnlyAnswerOutranksASlowerRealOne() {
-        // Ordering is by the server RTT: a TCP-only 30 ms answer comes before
-        // a real 90 ms RTT one. Reachability is the filter's job, not the sort's.
+    fun aRealAnswerOutranksAFasterTcpOnlyOne() {
+        // Real-first: B's TCP handshake answered in 30 ms, but only A got a
+        // through-tunnel answer, so A ranks first despite the worse RTT.
         val states = mapOf(
             "A" to PingState.Ok(200, tcpMs = 90),
             "B" to PingState.Ok(30, realFailure = PingFailure.TIMEOUT),
         )
 
-        assertEquals(listOf("B", "A"), sortServersByPing(listOf(a, b), states).map { it.tag })
+        assertEquals(listOf("A", "B"), sortServersByPing(listOf(a, b), states).map { it.tag })
+    }
+
+    @Test
+    fun equalRatingKeepsTheInputOrder() {
+        val states = mapOf("A" to PingState.Ok(50), "B" to PingState.Ok(50))
+
+        assertEquals(listOf("B", "A"), sortServersByPing(listOf(b, a), states).map { it.tag })
+        assertEquals(listOf("A", "B"), sortServersByPing(listOf(a, b), states).map { it.tag })
     }
 
     @Test

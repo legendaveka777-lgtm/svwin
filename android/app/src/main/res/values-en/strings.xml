@@ -48,9 +48,6 @@
     <string name="latency_label">Ping</string>
     <string name="latency_unavailable">—</string>
     <string name="latency_value">%1$d ms</string>
-    <string name="latency_dual_value">RTT %1$d ms · tunnel %2$d ms</string>
-    <string name="latency_tunnel_value">tunnel %1$d ms</string>
-    <string name="latency_tcp_value">RTT %1$d ms</string>
     <string name="error_banner_retry">Retry</string>
     <string name="error_banner_dismiss">Dismiss</string>
     <string name="connect_guard_no_server">Select a server</string>
@@ -101,6 +98,7 @@
     <string name="servers_userinfo_exhausted">Traffic exhausted</string>
     <string name="servers_userinfo_unknown">Traffic: —</string>
     <string name="servers_unlimited">∞</string>
+    <string name="subscription_replace_warning">Saving replaces the current subscription and its server list.</string>
     <string name="subscription_dialog_title">Subscription</string>
     <string name="subscription_url_label">Subscription URL or share link</string>
     <string name="subscription_url_hint">https://panel.example/sub/TOKEN or vless://…</string>
@@ -203,6 +201,7 @@
     <string name="server_whitelist_badge">whitelist</string>
     <string name="connect_auto_mode_checking">Checking servers %1$d/%2$d…</string>
     <string name="connect_auto_mode_checking_speed">Checking speed %1$d/%2$d…</string>
+    <string name="connect_auto_mode_restricted">Restricted network: checking whitelist servers only.</string>
     <string name="server_speed_value">%1$s Mbps</string>
     <string name="connect_auto_mode_fallback_warning">Could not check the servers: connecting to the selected server.</string>
     <string name="settings_health_check">Check connectivity after connecting</string>

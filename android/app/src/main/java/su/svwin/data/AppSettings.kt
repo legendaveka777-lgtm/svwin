@@ -1,6 +1,6 @@
 package su.svwin.data
 
-/** How the HWID sent to subscription panels is chosen (docs/design/ui.md §6.5). */
+/** How the HWID sent to subscription panels is chosen (§6.5). */
 enum class HwidMode {
     AUTO,
     CUSTOM,
@@ -26,7 +26,7 @@ enum class ThemeMode {
     }
 }
 
-/** Where the tunnel resolver sends its upstream queries (docs/design/ui.md §6.2). */
+/** Where the tunnel resolver sends its upstream queries (§6.2). */
 enum class DnsMode {
     /** Use the DNS servers of the underlying network. */
     SYSTEM,
@@ -42,7 +42,7 @@ enum class DnsMode {
 }
 
 /**
- * Which apps go through the tunnel (docs/design/ui.md §6.4).
+ * Which apps go through the tunnel (§6.4).
  *
  * [SELECTED_APPS] is an allow list: only the selected apps use the tunnel.
  * [EXCEPT_SELECTED] is the opposite: every app except the selected ones does.
@@ -156,7 +156,7 @@ enum class LogLevel(val severity: Int) {
     }
 }
 
-/** UI language (docs/design/ui.md §6.6); [SYSTEM] follows the device locale. */
+/** UI language (§6.6); [SYSTEM] follows the device locale. */
 enum class AppLanguage(val tag: String?) {
     SYSTEM(null),
     RU("ru"),
@@ -171,7 +171,7 @@ enum class AppLanguage(val tag: String?) {
 
 /**
  * User-facing settings persisted in DataStore. The HWID values are secrets and
- * are stored only through [SecretCipher] (docs/design/security.md SEC-HWID-20).
+ * are stored only through [SecretCipher] ().
  *
  * The default HWID mode is [HwidMode.AUTO]: by default the client sends the
  * device's own Android ID (the normal hardware-style identity). Custom and
@@ -240,7 +240,7 @@ data class AppSettings(
     val selectedApps: Set<String> = emptySet(),
     /**
      * Whether private (LAN) destinations bypass the proxy. Off by default
-     * (docs/design/ui.md §6.1), so everything goes through the tunnel unless
+     * (§6.1), so everything goes through the tunnel unless
      * the user asks otherwise.
      */
     val lanBypass: Boolean = false,
@@ -298,6 +298,14 @@ data class AppSettings(
      * whitelist server is always honoured.
      */
     val whitelistLastResort: Boolean = true,
+    /**
+     * On a cellular network the whitelist servers are probed together with
+     * the normal ones instead of being kept as the last resort: mobile
+     * operators routinely block everything but the provider's whitelist, so
+     * waiting for the whole normal sweep to fail wastes the probe budget.
+     * On by default; off restores the normal-first order on cellular too.
+     */
+    val whitelistOnMobile: Boolean = true,
 ) {
     /**
      * Upstream DNS servers for `config-v1`: the device's current resolvers in
@@ -330,7 +338,7 @@ data class AppSettings(
         const val MTU_MIN = 1280
 
         /**
-         * Largest TUN MTU, matching `docs/design/ui.md` §6.1 (1280-9000).
+         * Largest TUN MTU, matching `` §6.1 (1280-9000).
          * Above 1500 the inner MTU is jumbo: far fewer packets per byte
          * through the TUN and the userspace stack (the same lever GSO pulls on
          * the desktop, which Android's `VpnService` cannot enable). The path

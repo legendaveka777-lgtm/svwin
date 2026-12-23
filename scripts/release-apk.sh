@@ -445,6 +445,15 @@ elif ! java -jar "$SIGNER_JAR" -y -a "$SIGNED_APK" >"$LOG.verify" 2>&1; then
   die "signature verification failed"
 fi
 
+# The signed APK must pass the full installability gate (zip structure,
+# manifest, v1/v2/v3, 4 KB and 16 KB alignment, ELF, dex, PNG) before it can
+# reach dist/: a package the phone cannot parse is worse than no release.
+log "checking installability of $(basename "$SIGNED_APK")"
+"$ROOT/scripts/check-apk-installable.sh" \
+  --expect-package su.svwin \
+  --expect-version-name "$VERSION" \
+  "$SIGNED_APK"
+
 # --- publish to dist/ -------------------------------------------------------
 need_cmd sha256sum
 mkdir -p "$DIST"

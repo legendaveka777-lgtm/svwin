@@ -1,18 +1,8 @@
 package su.svwin.data
 
-import androidx.datastore.core.CorruptionException
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.emptyPreferences
-import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.preferencesOf
-import androidx.datastore.preferences.core.stringPreferencesKey
-import java.io.IOException
 import kotlin.io.encoding.Base64
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,49 +11,113 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * : the subscription (URL, raw document, timestamp) is persisted
- * only as AAD-bound ciphertext, legacy plaintext is migrated in place, and a
- * broken cipher or cache degrades to an empty state with an error flag.
+ * : each subscription (URL, raw document, timestamp) is persisted
+ * only as AAD-bound ciphertext, legacy plaintext/single-snapshot caches are
+ * migrated in place, and a broken cipher or cache degrades to an empty state
+ * with an error flag.
  */
 class SubscriptionRepositoryStorageTest {
 
-    private val cipher = FakeCipher()
+    private val cipher = FakeSubscriptionCipher()
 
     @Test
-    fun plaintextCacheIsMigratedToEncryptedSnapshot() = runTest {
-        val store = FakeDataStore(
+    fun plaintextCacheIsMigratedToEncryptedRecord() = runTest {
+        val store = InMemoryPreferencesDataStore(
             preferencesOf(
-                KEY_URL to URL,
-                KEY_RESULT to RAW_JSON,
-                KEY_UPDATED_AT to 123L,
-                KEY_SELECTED_TAG to "A",
+                StoredKeys.legacyUrl to URL,
+                StoredKeys.legacyResult to RAW_JSON,
+                StoredKeys.legacyUpdatedAt to 123L,
+                StoredKeys.legacySelectedTag to "A",
+                StoredKeys.legacyTrafficTotal to 100L,
+                StoredKeys.legacyNextRefresh to 999L,
+                StoredKeys.legacyFailures to 2,
             ),
         )
         val repository = SubscriptionRepository(store, cipher)
 
-        val state = repository.state.first()
+        val state = repository.subscriptions.first()
 
-        assertEquals(URL, state.url)
-        assertEquals("Provider", state.loaded?.meta?.title)
-        assertEquals(123L, state.updatedAt)
-        assertEquals("A", state.selectedTag)
+        assertEquals(1, state.records.size)
+        val record = state.records.single()
+        assertEquals(URL, record.url)
+        assertEquals("Provider", record.loaded?.meta?.title)
+        assertEquals(123L, record.updatedAt)
+        assertEquals("A", record.selectedTag)
+        assertEquals(100L, record.traffic?.totalBytes)
+        assertEquals(999L, record.nextRefreshAtMillis)
+        assertEquals(2, record.refreshFailures)
+        assertEquals(record.id, state.activeId)
         assertFalse(state.storageError)
-        val stored = checkNotNull(store.current()[KEY_SNAPSHOT])
-        assertTrue(stored.startsWith(PREFIX + "subscription:"))
-        val payload = cipher.decryptStored(stored)
+
+        val preferences = store.current()
+        val stored = checkNotNull(preferences[StoredKeys.blob(record.id)])
+        assertTrue(stored.startsWith(ENC_MARKER + "subscription:"))
+        val payload = cipher.decryptStored(stored, recordPurpose(record.id))
         assertTrue(payload.contains(URL))
         assertTrue(payload.contains("api_version"))
-        assertNull(store.current()[KEY_URL])
-        assertNull(store.current()[KEY_RESULT])
-        assertNull(store.current()[KEY_UPDATED_AT])
+        assertNull(preferences[StoredKeys.legacySnapshot])
+        assertNull(preferences[StoredKeys.legacyUrl])
+        assertNull(preferences[StoredKeys.legacyResult])
+        assertNull(preferences[StoredKeys.legacyUpdatedAt])
+        assertNull(preferences[StoredKeys.legacySelectedTag])
+        assertNull(preferences[StoredKeys.legacyTrafficTotal])
+        assertNull(preferences[StoredKeys.legacyNextRefresh])
+        assertNull(preferences[StoredKeys.legacyFailures])
     }
 
     @Test
-    fun encryptedSnapshotIsReadBackByANewRepository() = runTest {
-        val store = FakeDataStore(
-            preferencesOf(KEY_URL to URL, KEY_RESULT to RAW_JSON, KEY_SELECTED_TAG to "A"),
+    fun encryptedSnapshotIsMigratedPreservingSelectionAndSchedule() = runTest {
+        val legacyBlob = cipher.encryptStored(
+            snapshotJson(URL, RAW_JSON),
+            cipherPurpose = "subscription",
         )
-        SubscriptionRepository(store, cipher).state.first()
+        val store = InMemoryPreferencesDataStore(
+            preferencesOf(
+                StoredKeys.legacySnapshot to legacyBlob,
+                StoredKeys.legacySelectedTag to "A",
+                StoredKeys.legacyTrafficUsed to 7L,
+                StoredKeys.legacyNextRefresh to 777L,
+                StoredKeys.legacyFailures to 1,
+            ),
+        )
+
+        val state = SubscriptionRepository(store, cipher).subscriptions.first()
+
+        val record = state.records.single()
+        assertEquals(URL, record.url)
+        assertEquals("Provider", record.loaded?.meta?.title)
+        assertEquals(123L, record.updatedAt)
+        assertEquals("A", record.selectedTag)
+        assertEquals(7L, record.traffic?.usedBytes)
+        assertEquals(777L, record.nextRefreshAtMillis)
+        assertEquals(1, record.refreshFailures)
+        assertEquals(record.id, state.activeId)
+        assertNull(store.current()[StoredKeys.legacySnapshot])
+    }
+
+    @Test
+    fun migrationIsIdempotent() = runTest {
+        val store = InMemoryPreferencesDataStore(
+            preferencesOf(StoredKeys.legacyUrl to URL, StoredKeys.legacyResult to RAW_JSON),
+        )
+
+        val first = SubscriptionRepository(store, cipher).subscriptions.first()
+        val second = SubscriptionRepository(store, cipher).subscriptions.first()
+
+        assertEquals(1, second.records.size)
+        assertEquals(first.records.map { it.id }, second.records.map { it.id })
+    }
+
+    @Test
+    fun migratedRecordIsReadBackByANewRepository() = runTest {
+        val store = InMemoryPreferencesDataStore(
+            preferencesOf(
+                StoredKeys.legacyUrl to URL,
+                StoredKeys.legacyResult to RAW_JSON,
+                StoredKeys.legacySelectedTag to "A",
+            ),
+        )
+        SubscriptionRepository(store, cipher).subscriptions.first()
 
         val reopened = SubscriptionRepository(store, cipher).state.first()
 
@@ -75,99 +129,105 @@ class SubscriptionRepositoryStorageTest {
 
     @Test
     fun undecryptableSnapshotYieldsEmptyStateAndErrorFlag() = runTest {
-        val corrupt = PREFIX + "subscription:" + Base64.encode("not-a-ciphertext".toByteArray())
-        val store = FakeDataStore(preferencesOf(KEY_SNAPSHOT to corrupt))
+        val corrupt = ENC_MARKER + "subscription:" + Base64.encode("not-a-ciphertext".toByteArray())
+        val store = InMemoryPreferencesDataStore(preferencesOf(StoredKeys.legacySnapshot to corrupt))
 
-        val state = SubscriptionRepository(store, cipher).state.first()
+        val state = SubscriptionRepository(store, cipher).subscriptions.first()
 
-        assertNull(state.url)
-        assertNull(state.loaded)
-        assertNull(state.updatedAt)
+        assertTrue(state.records.isEmpty())
         assertTrue(state.storageError)
+        assertNull(state.subscription.url)
+        assertNull(state.subscription.loaded)
+        assertNull(state.subscription.updatedAt)
     }
 
     @Test
     fun snapshotEncryptedForAnotherPurposeIsRejected() = runTest {
-        val foreign = cipher.encryptStored("""{"version":1,"url":"$URL"}""", purpose = "hwid")
-        val store = FakeDataStore(preferencesOf(KEY_SNAPSHOT to foreign))
+        val foreign = cipher.encryptStored(
+            snapshotJson(URL, RAW_JSON),
+            cipherPurpose = "hwid",
+        )
+        val store = InMemoryPreferencesDataStore(preferencesOf(StoredKeys.legacySnapshot to foreign))
 
-        val state = SubscriptionRepository(store, cipher).state.first()
+        val state = SubscriptionRepository(store, cipher).subscriptions.first()
 
-        assertNull(state.url)
+        assertNull(state.subscription.url)
         assertTrue(state.storageError)
     }
 
     @Test
     fun savePersistsOnlyCiphertext() = runTest {
-        val store = FakeDataStore(
-            preferencesOf(KEY_URL to "old", KEY_RESULT to "old", KEY_UPDATED_AT to 1L),
-        )
+        val store = InMemoryPreferencesDataStore()
         val repository = SubscriptionRepository(store, cipher)
 
-        val error = repository.save(URL, SubscriptionParser.parse(RAW_JSON), RAW_JSON)
+        val result = repository.saveDocument(URL, RAW_JSON)
 
-        assertNull(error)
+        assertNull(result.error)
+        val id = checkNotNull(result.id)
         val preferences = store.current()
-        val stored = checkNotNull(preferences[KEY_SNAPSHOT])
-        assertTrue(stored.startsWith(PREFIX + "subscription:"))
+        val stored = checkNotNull(preferences[StoredKeys.blob(id)])
+        assertTrue(stored.startsWith(ENC_MARKER + "subscription:"))
         assertFalse(stored.contains(URL))
         assertFalse(stored.contains("SECRET-TOKEN"))
-        assertNull(preferences[KEY_URL])
-        assertNull(preferences[KEY_RESULT])
-        assertNull(preferences[KEY_UPDATED_AT])
-        val payload = cipher.decryptStored(stored)
+        assertNull(preferences[StoredKeys.legacyUrl])
+        assertNull(preferences[StoredKeys.legacyResult])
+        assertNull(preferences[StoredKeys.legacyUpdatedAt])
+        val payload = cipher.decryptStored(stored, recordPurpose(id))
         assertTrue(payload.contains(URL))
         assertTrue(payload.contains("SECRET-TOKEN"))
+        assertEquals(URL, repository.subscriptions.first().records.single().url)
     }
 
     @Test
     fun saveFailureDoesNotLeakUrlIntoError() = runTest {
-        val store = FakeDataStore()
-        val repository = SubscriptionRepository(store, FailingCipher())
+        val store = InMemoryPreferencesDataStore()
+        val repository = SubscriptionRepository(store, FailingSubscriptionCipher())
 
-        val error = repository.save(URL, SubscriptionParser.parse(RAW_JSON), RAW_JSON)
+        val result = repository.saveDocument(URL, RAW_JSON)
 
-        assertTrue(error is SubscriptionError.StorageFailed)
-        val text = error.toString()
+        assertTrue(result.error is SubscriptionError.StorageFailed)
+        assertNull(result.id)
+        val text = result.error.toString()
         assertFalse(text.contains(URL))
         assertFalse(text.contains("SECRET-TOKEN"))
         assertFalse(text.contains("hunter2"))
-        assertNull(store.current()[KEY_SNAPSHOT])
+        assertTrue(store.current().asMap().isEmpty())
     }
 
     @Test
     fun migrationKeepsUnrelatedKeysUntouched() = runTest {
-        val store = FakeDataStore(
+        val store = InMemoryPreferencesDataStore(
             preferencesOf(
-                KEY_URL to URL,
-                KEY_RESULT to RAW_JSON,
-                KEY_SELECTED_TAG to "A",
-                KEY_THEME to "DARK",
+                StoredKeys.legacyUrl to URL,
+                StoredKeys.legacyResult to RAW_JSON,
+                StoredKeys.legacySelectedTag to "A",
+                StoredKeys.theme to "DARK",
             ),
         )
 
-        SubscriptionRepository(store, cipher).state.first()
+        SubscriptionRepository(store, cipher).subscriptions.first()
 
-        assertEquals("A", store.current()[KEY_SELECTED_TAG])
-        assertEquals("DARK", store.current()[KEY_THEME])
+        assertEquals("DARK", store.current()[StoredKeys.theme])
     }
 
     @Test
     fun failedMigrationKeepsPlaintextForRetryAndFlagsError() = runTest {
-        val store = FakeDataStore(preferencesOf(KEY_URL to URL, KEY_RESULT to RAW_JSON))
+        val store = InMemoryPreferencesDataStore(
+            preferencesOf(StoredKeys.legacyUrl to URL, StoredKeys.legacyResult to RAW_JSON),
+        )
 
-        val state = SubscriptionRepository(store, FailingCipher()).state.first()
+        val state = SubscriptionRepository(store, FailingSubscriptionCipher()).subscriptions.first()
 
-        assertEquals(URL, state.url)
+        assertEquals(URL, state.subscription.url)
         assertTrue(state.storageError)
         // Nothing was lost or rewritten: the next run retries the encryption.
-        assertEquals(URL, store.current()[KEY_URL])
-        assertNull(store.current()[KEY_SNAPSHOT])
+        assertEquals(URL, store.current()[StoredKeys.legacyUrl])
+        assertNull(store.current()[StoredKeys.ids])
     }
 
     @Test
     fun corruptCacheFileYieldsEmptyStateWithError() = runTest {
-        val state = SubscriptionRepository(CorruptDataStore(), cipher).state.first()
+        val state = SubscriptionRepository(CorruptPreferencesDataStore(), cipher).state.first()
 
         assertNull(state.url)
         assertTrue(state.storageError)
@@ -175,56 +235,67 @@ class SubscriptionRepositoryStorageTest {
 
     @Test
     fun saveKeepsValidSelectionAndDropsStaleOne() = runTest {
-        val valid = FakeDataStore(preferencesOf(KEY_SELECTED_TAG to "A"))
-        SubscriptionRepository(valid, cipher).save(URL, SubscriptionParser.parse(RAW_JSON), RAW_JSON)
-        assertEquals("A", valid.current()[KEY_SELECTED_TAG])
+        val store = InMemoryPreferencesDataStore()
+        val repository = SubscriptionRepository(store, cipher)
+        val id = checkNotNull(repository.saveDocument(URL, RAW_JSON_AB).id)
 
-        val stale = FakeDataStore(preferencesOf(KEY_SELECTED_TAG to "GONE"))
-        SubscriptionRepository(stale, cipher).save(URL, SubscriptionParser.parse(RAW_JSON), RAW_JSON)
-        assertNull(stale.current()[KEY_SELECTED_TAG])
+        repository.selectServer(id, "B")
+        repository.saveDocument(URL, RAW_JSON_AB)
+
+        assertEquals("B", repository.subscriptions.first().records.single().selectedTag)
+
+        repository.saveDocument(URL, RAW_JSON)
+
+        assertNull(repository.subscriptions.first().records.single().selectedTag)
     }
 
     @Test
     fun savePersistsTrafficFromUserinfo() = runTest {
-        val store = FakeDataStore()
+        val store = InMemoryPreferencesDataStore()
         val repository = SubscriptionRepository(store, cipher)
 
-        repository.save(URL, SubscriptionParser.parse(RAW_JSON_USERINFO), RAW_JSON_USERINFO)
+        val id = checkNotNull(
+            repository.saveDocument(URL, RAW_JSON_USERINFO).id,
+        )
 
         val preferences = store.current()
-        assertEquals(100L, preferences[KEY_TRAFFIC_TOTAL])
-        assertEquals(12L, preferences[KEY_TRAFFIC_USED])
-        assertEquals(2_000L, preferences[KEY_TRAFFIC_EXPIRE])
-        assertTrue(preferences[KEY_TRAFFIC_UPDATED_AT] != null)
+        assertEquals(100L, preferences[StoredKeys.trafficTotal(id)])
+        assertEquals(12L, preferences[StoredKeys.trafficUsed(id)])
+        assertEquals(2_000L, preferences[StoredKeys.trafficExpire(id)])
+        assertTrue(preferences[StoredKeys.trafficUpdatedAt(id)] != null)
         assertEquals(88L, repository.state.first().traffic?.remainingAfter())
     }
 
     @Test
     fun saveWithoutUserinfoClearsPreviousTraffic() = runTest {
-        val store = FakeDataStore()
+        val store = InMemoryPreferencesDataStore()
         val repository = SubscriptionRepository(store, cipher)
-        repository.save(URL, SubscriptionParser.parse(RAW_JSON_USERINFO), RAW_JSON_USERINFO)
+        val id = checkNotNull(
+            repository.saveDocument(URL, RAW_JSON_USERINFO).id,
+        )
 
-        repository.save(URL, SubscriptionParser.parse(RAW_JSON), RAW_JSON)
+        repository.saveDocument(URL, RAW_JSON)
 
-        assertNull(store.current()[KEY_TRAFFIC_TOTAL])
-        assertNull(store.current()[KEY_TRAFFIC_USED])
-        assertNull(store.current()[KEY_TRAFFIC_EXPIRE])
+        assertNull(store.current()[StoredKeys.trafficTotal(id)])
+        assertNull(store.current()[StoredKeys.trafficUsed(id)])
+        assertNull(store.current()[StoredKeys.trafficExpire(id)])
         assertNull(repository.state.first().traffic)
     }
 
     @Test
     fun trafficFallsBackToSnapshotMetaWhenKeysAreMissing() = runTest {
-        val store = FakeDataStore()
-        SubscriptionRepository(store, cipher)
-            .save(URL, SubscriptionParser.parse(RAW_JSON_USERINFO), RAW_JSON_USERINFO)
+        val store = InMemoryPreferencesDataStore()
+        val repository = SubscriptionRepository(store, cipher)
+        val id = checkNotNull(
+            repository.saveDocument(URL, RAW_JSON_USERINFO).id,
+        )
         // A snapshot saved by an older build has meta.userinfo but no keys.
         store.updateData { preferences ->
             preferences.toMutablePreferences().apply {
-                remove(KEY_TRAFFIC_TOTAL)
-                remove(KEY_TRAFFIC_USED)
-                remove(KEY_TRAFFIC_EXPIRE)
-                remove(KEY_TRAFFIC_UPDATED_AT)
+                remove(StoredKeys.trafficTotal(id))
+                remove(StoredKeys.trafficUsed(id))
+                remove(StoredKeys.trafficExpire(id))
+                remove(StoredKeys.trafficUpdatedAt(id))
             }
         }
 
@@ -237,84 +308,11 @@ class SubscriptionRepositoryStorageTest {
 
     @Test
     fun noSnapshotAndNoTrafficKeysYieldsNullTraffic() = runTest {
-        val state = SubscriptionRepository(FakeDataStore(), cipher).state.first()
+        val state = SubscriptionRepository(InMemoryPreferencesDataStore(), cipher).state.first()
         assertNull(state.traffic)
     }
 
-    private fun FakeCipher.encryptStored(plain: String, purpose: String = "subscription"): String =
-        PREFIX + purpose + ":" + Base64.encode(encrypt(plain, purpose))
-
-    private fun FakeCipher.decryptStored(stored: String, purpose: String = "subscription"): String {
-        assertTrue("missing ciphertext marker: $stored", stored.startsWith(PREFIX))
-        val body = stored.removePrefix(PREFIX)
-        assertEquals(purpose, body.substringBefore(':'))
-        return decrypt(Base64.decode(body.substringAfter(':')), purpose)
-    }
-
-    /** Reversible stand-in for the Keystore cipher; binds the purpose like AAD does. */
-    private class FakeCipher : SecretCipher {
-        override fun encrypt(plain: String, purpose: String): ByteArray =
-            "fake:$purpose:$plain".toByteArray(Charsets.UTF_8)
-
-        override fun decrypt(cipher: ByteArray, purpose: String): String {
-            val text = cipher.toString(Charsets.UTF_8)
-            if (!text.startsWith("fake:")) throw SecretCipherException("not a fake ciphertext")
-            val body = text.removePrefix("fake:")
-            val storedPurpose = body.substringBefore(':', missingDelimiterValue = "")
-            if (storedPurpose != purpose) {
-                throw SecretCipherException("purpose mismatch")
-            }
-            return body.substringAfter(':')
-        }
-
-        override fun decryptLegacy(cipher: ByteArray): String {
-            val text = cipher.toString(Charsets.UTF_8)
-            if (!text.startsWith("fake:")) throw SecretCipherException("not a fake ciphertext")
-            return text.removePrefix("fake:")
-        }
-    }
-
-    private class FailingCipher : SecretCipher {
-        override fun encrypt(plain: String, purpose: String): ByteArray =
-            throw SecretCipherException("keystore unavailable")
-
-        override fun decrypt(cipher: ByteArray, purpose: String): String =
-            throw SecretCipherException("keystore unavailable")
-
-        override fun decryptLegacy(cipher: ByteArray): String =
-            throw SecretCipherException("keystore unavailable")
-    }
-
-    /** In-memory DataStore so the repository logic is tested without files or Android. */
-    private class FakeDataStore(initial: Preferences = emptyPreferences()) : DataStore<Preferences> {
-        private val state = MutableStateFlow(initial)
-
-        override val data: Flow<Preferences> = state
-
-        override suspend fun updateData(
-            transform: suspend (t: Preferences) -> Preferences,
-        ): Preferences {
-            val updated = transform(state.value)
-            state.value = updated
-            return updated
-        }
-
-        fun current(): Preferences = state.value
-    }
-
-    /** Simulates a corrupt subscription file: every read and write fails like DataStore would. */
-    private class CorruptDataStore : DataStore<Preferences> {
-        override val data: Flow<Preferences> = flow {
-            throw CorruptionException("corrupt subscription cache", IOException("bad file"))
-        }
-
-        override suspend fun updateData(
-            transform: suspend (t: Preferences) -> Preferences,
-        ): Preferences = throw CorruptionException("corrupt subscription cache", IOException("bad file"))
-    }
-
     private companion object {
-        const val PREFIX = "enc.v1:"
         const val URL = "https://panel.example/sub/SECRET-TOKEN"
 
         val RAW_JSON = """
@@ -335,6 +333,17 @@ class SubscriptionRepositoryStorageTest {
             }
         """.trimIndent()
 
+        val RAW_JSON_AB = """
+            {
+              "api_version": 1,
+              "meta": {"title": "Provider"},
+              "outbounds": [
+                {"tag": "A", "protocol": "vless", "raw": {"tag": "A"}},
+                {"tag": "B", "protocol": "trojan", "raw": {"tag": "B"}}
+              ]
+            }
+        """.trimIndent()
+
         val RAW_JSON_USERINFO = """
             {
               "api_version": 1,
@@ -345,16 +354,5 @@ class SubscriptionRepositoryStorageTest {
               "outbounds": [{"tag": "A", "protocol": "vless", "raw": {"tag": "A"}}]
             }
         """.trimIndent()
-
-        val KEY_SNAPSHOT = stringPreferencesKey("snapshot")
-        val KEY_URL = stringPreferencesKey("url")
-        val KEY_RESULT = stringPreferencesKey("last_result")
-        val KEY_UPDATED_AT = longPreferencesKey("updated_at")
-        val KEY_SELECTED_TAG = stringPreferencesKey("selected_tag")
-        val KEY_THEME = stringPreferencesKey("theme_mode")
-        val KEY_TRAFFIC_TOTAL = longPreferencesKey("traffic_total")
-        val KEY_TRAFFIC_USED = longPreferencesKey("traffic_used")
-        val KEY_TRAFFIC_EXPIRE = longPreferencesKey("traffic_expire")
-        val KEY_TRAFFIC_UPDATED_AT = longPreferencesKey("traffic_updated_at")
     }
 }

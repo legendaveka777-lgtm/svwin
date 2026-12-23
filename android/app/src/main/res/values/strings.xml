@@ -48,9 +48,6 @@
     <string name="latency_label">Пинг</string>
     <string name="latency_unavailable">—</string>
     <string name="latency_value">%1$d мс</string>
-    <string name="latency_dual_value">RTT %1$d мс · туннель %2$d мс</string>
-    <string name="latency_tunnel_value">туннель %1$d мс</string>
-    <string name="latency_tcp_value">RTT %1$d мс</string>
     <string name="error_banner_retry">Повторить</string>
     <string name="error_banner_dismiss">Закрыть</string>
     <string name="connect_guard_no_server">Выберите сервер</string>
@@ -101,6 +98,7 @@
     <string name="servers_userinfo_exhausted">Трафик исчерпан</string>
     <string name="servers_userinfo_unknown">Трафик: —</string>
     <string name="servers_unlimited">Безлимит</string>
+    <string name="subscription_replace_warning">Сохранение заменит текущую подписку и её список серверов.</string>
     <string name="subscription_dialog_title">Подписка</string>
     <string name="subscription_url_label">URL подписки или share-ссылка</string>
     <string name="subscription_url_hint">https://panel.example/sub/TOKEN или vless://…</string>
@@ -203,6 +201,7 @@
     <string name="server_whitelist_badge">белый список</string>
     <string name="connect_auto_mode_checking">Проверяю серверы %1$d/%2$d…</string>
     <string name="connect_auto_mode_checking_speed">Проверяю скорость %1$d/%2$d…</string>
+    <string name="connect_auto_mode_restricted">Сеть с ограничениями: проверяю только серверы белого списка.</string>
     <string name="server_speed_value">%1$s Мбит/с</string>
     <string name="connect_auto_mode_fallback_warning">Не удалось проверить серверы: подключаюсь к выбранному серверу.</string>
     <string name="settings_health_check">Проверка связи после подключения</string>

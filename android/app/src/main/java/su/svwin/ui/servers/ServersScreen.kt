@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.expandVertically
@@ -21,9 +20,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -36,7 +35,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -65,50 +63,109 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import su.svwin.R
-import su.svwin.data.LoadedSubscription
 import su.svwin.data.ServerWhitelist
-import su.svwin.data.SubscriptionMeta
+import su.svwin.data.SubscriptionRecord
 import su.svwin.data.SubscriptionState
-import su.svwin.data.SubscriptionUrl
-import su.svwin.data.toTraffic
+import su.svwin.data.SubscriptionsState
 import su.svwin.data.whitelistMarkers
-import su.svwin.ui.components.SvCard
 import su.svwin.ui.components.SvEmptyState
 import su.svwin.ui.components.SvErrorBanner
 import su.svwin.ui.components.SvInlineEmpty
+import su.svwin.ui.components.SvPrimaryButton
+import su.svwin.ui.components.SvSectionTitle
 import su.svwin.ui.components.SvServerSkeletonList
 import su.svwin.ui.components.disclosureRotation
+import su.svwin.ui.subscriptions.SubscriptionCard
+import su.svwin.ui.subscriptions.SubscriptionImportWizard
 import su.svwin.ui.theme.SvRadius
 import su.svwin.ui.theme.SvSize
 import su.svwin.ui.theme.SvSpacing
 
 /**
- * Server list from the loaded subscription (§1.3):
- * grouped by subscription with collapsible headers, Happ-like rows with flag,
- * protocol and ping, and the add/edit subscription dialog.
+ * Servers and subscriptions (§1.3): one card per saved
+ * subscription with activate/refresh/delete, the servers of the active one
+ * below (grouped, collapsible, pingable), and the add-subscription wizard.
+ *
+ * [onOpenConnect] is the navigation callback the wizard's «Подключиться»
+ * uses; it defaults to a no-op so the screen stays previewable on its own.
  */
 @Composable
-fun ServersScreen(viewModel: ServersViewModel = viewModel()) {
+fun ServersScreen(
+    onOpenConnect: () -> Unit = {},
+    viewModel: ServersViewModel = viewModel(),
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
     val loading by viewModel.loading.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
-    val dialog by viewModel.dialog.collectAsStateWithLifecycle()
     val importDialog by viewModel.importDialog.collectAsStateWithLifecycle()
     val exportDialog by viewModel.exportDialog.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val wizard by viewModel.importWizard.collectAsStateWithLifecycle()
+    val refreshingIds by viewModel.refreshingIds.collectAsStateWithLifecycle()
+    val subscriptionErrors by viewModel.subscriptionErrors.collectAsStateWithLifecycle()
+    var removeTarget by remember { mutableStateOf<SubscriptionRecord?>(null) }
 
-    if (dialog.visible) {
-        SubscriptionDialog(
-            state = dialog,
-            onUrlChange = viewModel::onUrlChange,
-            onLoad = viewModel::loadFromDialog,
-            onSave = viewModel::saveDialog,
-            onDismiss = viewModel::dismissDialog,
+    // The 60 s re-measure ticker belongs to the ViewModel: it runs only while
+    // the screen is STARTED, stops in the background, and is cancelled when
+    // the tab leaves the composition. ON_START/ON_STOP also covers a dialog
+    // on top of a still-visible screen.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.setVisible(true)
+                Lifecycle.Event.ON_STOP -> viewModel.setVisible(false)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            viewModel.setVisible(false)
+        }
+    }
+
+    removeTarget?.let { target ->
+        val index = subscriptions.records.indexOfFirst { it.id == target.id }
+        SubscriptionDeleteDialog(
+            name = target.title ?: stringResource(
+                R.string.subscriptions_card_untitled,
+                (index + 1).coerceAtLeast(1),
+            ),
+            onConfirm = {
+                viewModel.removeSubscription(target.id)
+                removeTarget = null
+            },
+            onDismiss = { removeTarget = null },
         )
     }
+    exportDialog?.let { export ->
+        ExportQrDialog(state = export, onDismiss = viewModel::dismissExportDialog)
+    }
+
+    SubscriptionImportWizard(
+        state = wizard,
+        onUrlChange = viewModel::onWizardUrlChange,
+        onLoad = viewModel::loadWizardPreview,
+        onRetry = viewModel::retryWizardPreview,
+        onEditUrl = viewModel::editWizardUrl,
+        onSave = viewModel::saveWizard,
+        onScanQr = viewModel::openImportDialog,
+        onOpenConnect = {
+            viewModel.dismissImportWizard()
+            onOpenConnect()
+        },
+        onDismiss = viewModel::dismissImportWizard,
+    )
+    // Composed after the wizard on purpose: the QR dialog is its own window
+    // and must appear above the full-screen wizard.
     if (importDialog.visible) {
         ImportQrDialog(
             state = importDialog,
@@ -117,9 +174,6 @@ fun ServersScreen(viewModel: ServersViewModel = viewModel()) {
             onConfirm = viewModel::confirmImport,
             onDismiss = viewModel::dismissImportDialog,
         )
-    }
-    exportDialog?.let { export ->
-        ExportQrDialog(state = export, onDismiss = viewModel::dismissExportDialog)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -138,16 +192,16 @@ fun ServersScreen(viewModel: ServersViewModel = viewModel()) {
                     .weight(1f)
                     .semantics { heading() },
             )
-            IconButton(onClick = viewModel::refresh, enabled = !loading) {
+            IconButton(onClick = { viewModel.refresh() }, enabled = !loading) {
                 Icon(
                     imageVector = Icons.Filled.Refresh,
                     contentDescription = stringResource(R.string.servers_refresh),
                 )
             }
-            IconButton(onClick = viewModel::openDialog) {
+            IconButton(onClick = { viewModel.openImportWizard() }) {
                 Icon(
                     imageVector = Icons.Filled.Add,
-                    contentDescription = stringResource(R.string.servers_add_subscription),
+                    contentDescription = stringResource(R.string.subscriptions_add),
                 )
             }
             var menuExpanded by remember { mutableStateOf(false) }
@@ -207,27 +261,65 @@ fun ServersScreen(viewModel: ServersViewModel = viewModel()) {
         ServersContent(
             viewModel = viewModel,
             state = state,
+            subscriptions = subscriptions,
             compact = settings.compactList,
             whitelistMarkers = remember(settings.whitelistMarker, settings.whitelistLastResort) {
                 settings.whitelistMarkers()
             },
             loading = loading,
+            refreshingIds = refreshingIds,
+            subscriptionErrors = subscriptionErrors,
+            onAdd = { viewModel.openImportWizard() },
+            onActivate = viewModel::selectSubscription,
+            onRefreshSubscription = viewModel::refreshSubscription,
+            onDeleteSubscription = { removeTarget = it },
             modifier = Modifier.weight(1f),
         )
     }
 }
 
+@Composable
+private fun SubscriptionDeleteDialog(
+    name: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.subscriptions_delete_title)) },
+        text = { Text(stringResource(R.string.subscriptions_delete_body, name)) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(R.string.subscriptions_delete_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.subscriptions_cancel))
+            }
+        },
+    )
+}
+
 /**
- * Server list with its own ping state collection, so ping updates do not
- * recompose the header/error area (§8.2).
+ * Subscription cards plus the server list of the active subscription, with
+ * its own ping state collection so ping updates do not recompose the
+ * header/error area (§8.2).
  */
 @Composable
 private fun ServersContent(
     viewModel: ServersViewModel,
     state: SubscriptionState,
+    subscriptions: SubscriptionsState,
     compact: Boolean,
     whitelistMarkers: List<String>,
     loading: Boolean,
+    refreshingIds: Set<String>,
+    subscriptionErrors: Map<String, String>,
+    onAdd: () -> Unit,
+    onActivate: (String) -> Unit,
+    onRefreshSubscription: (String) -> Unit,
+    onDeleteSubscription: (SubscriptionRecord) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // State, not value: rows read it through derivedStateOf, so one ping
@@ -245,6 +337,7 @@ private fun ServersContent(
         onDispose { viewModel.cancelPing() }
     }
 
+    val active = subscriptions.active
     val servers = state.selectableOutbounds
     LaunchedEffect(servers) { viewModel.testPingIfNeeded() }
 
@@ -255,8 +348,8 @@ private fun ServersContent(
     }
     val searched = remember(visible, query) { searchServers(visible, query) }
     val searchActive = query.isNotBlank()
-    val groups = remember(state.loaded?.meta?.title, searched) {
-        ServerGroups.build(listOf(state.loaded?.meta?.title to searched))
+    val groups = remember(active?.title, searched) {
+        ServerGroups.build(listOf(active?.title to searched))
     }
     val keyedGroups = remember(groups) {
         groups.map { group -> group to keyedServers(group.servers) }
@@ -273,8 +366,45 @@ private fun ServersContent(
         ),
         verticalArrangement = Arrangement.spacedBy(SvSpacing.listItem),
     ) {
-        if (state.loaded != null) {
-            item(key = "summary") { SubscriptionSummary(state) }
+        if (subscriptions.records.isEmpty()) {
+            item(key = "empty-subscriptions") {
+                Column(verticalArrangement = Arrangement.spacedBy(SvSpacing.md)) {
+                    SvEmptyState(
+                        icon = Icons.AutoMirrored.Filled.List,
+                        title = stringResource(R.string.subscriptions_empty_title),
+                        body = stringResource(R.string.subscriptions_empty_body),
+                    )
+                    SvPrimaryButton(
+                        text = stringResource(R.string.servers_add_subscription),
+                        onClick = onAdd,
+                        icon = Icons.Filled.Add,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        } else {
+            items(
+                items = subscriptions.records,
+                key = { "sub:${it.id}" },
+                contentType = { "subscription" },
+            ) { record ->
+                val index = subscriptions.records.indexOf(record)
+                SubscriptionCard(
+                    record = record,
+                    index = index,
+                    active = record.id == active?.id,
+                    refreshing = record.id in refreshingIds,
+                    error = subscriptionErrors[record.id],
+                    onActivate = { onActivate(record.id) },
+                    onRefresh = { onRefreshSubscription(record.id) },
+                    onDelete = { onDeleteSubscription(record) },
+                )
+            }
+            if (subscriptions.records.size > 1) {
+                item(key = "active-servers-title") {
+                    SvSectionTitle(title = stringResource(R.string.subscriptions_active_servers))
+                }
+            }
         }
         if (servers.isNotEmpty()) {
             item(key = "search") {
@@ -296,18 +426,14 @@ private fun ServersContent(
             }
         }
         when {
-            loading && state.loaded == null -> item(key = "skeleton") {
-                SvServerSkeletonList()
-            }
+            loading && state.loaded == null && subscriptions.records.isNotEmpty() ->
+                item(key = "skeleton") { SvServerSkeletonList() }
 
-            servers.isEmpty() -> item(key = "empty") {
+            subscriptions.records.isNotEmpty() && servers.isEmpty() -> item(key = "empty-servers") {
                 SvEmptyState(
                     icon = Icons.AutoMirrored.Filled.List,
                     title = stringResource(R.string.servers_empty_title),
                     body = stringResource(R.string.servers_empty_body),
-                    actionLabel = stringResource(R.string.servers_add_subscription),
-                    actionIcon = Icons.Filled.Add,
-                    onAction = viewModel::openDialog,
                 )
             }
 
@@ -327,7 +453,9 @@ private fun ServersContent(
                             group = group,
                             collapsed = group.key in collapsedGroups,
                             onToggle = { viewModel.toggleGroup(group.key) },
-                            showTitle = state.loaded == null,
+                            // The active subscription card above already
+                            // carries the name (D6).
+                            showTitle = false,
                         )
                     }
                     if (group.key !in collapsedGroups) {
@@ -445,8 +573,6 @@ private fun GroupHeader(
                     .padding(horizontal = SvSpacing.sm),
             )
         } else {
-            // The summary card above already carries the name: only the
-            // collapse arrow and the count stay here (D6).
             Spacer(Modifier.weight(1f))
         }
         Text(
@@ -456,302 +582,3 @@ private fun GroupHeader(
         )
     }
 }
-
-@Composable
-private fun SubscriptionSummary(state: SubscriptionState) {
-    val loaded = state.loaded ?: return
-    var expanded by rememberSaveable { mutableStateOf(true) }
-    val rotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium),
-        label = "summaryArrow",
-    )
-    SvCard(verticalArrangement = Arrangement.spacedBy(SvSpacing.xs)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = SvSize.minTouch)
-                .clickable(
-                    onClickLabel = stringResource(
-                        if (expanded) R.string.action_collapse else R.string.action_expand,
-                    ),
-                ) { expanded = !expanded },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    SubscriptionTitle(title = loaded.meta.title)
-                    state.url?.let { url ->
-                        Text(
-                            text = SubscriptionUrl.mask(url),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Icon(
-                    imageVector = Icons.Filled.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .padding(start = SvSpacing.sm)
-                        .graphicsLayer { rotationZ = rotation },
-                )
-            }
-            AnimatedVisibility(
-                visible = expanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(SvSpacing.xs)) {
-                    SubscriptionTrafficInfo(traffic = state.traffic)
-                    state.updatedAt?.let { updatedAt ->
-                        Text(
-                            text = stringResource(
-                                R.string.servers_updated_at,
-                                formatDateTime(updatedAt),
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    val warnings = remember(loaded.warnings) {
-                        SubscriptionWarnings.summarize(loaded.warnings)
-                    }
-                    warnings.shown.forEach { warning ->
-                        Text(
-                            text = warning,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (warnings.hidden > 0) {
-                        Text(
-                            text = stringResource(
-                                R.string.subscription_servers_more,
-                                warnings.hidden,
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-    }
-}
-
-@Composable
-private fun SubscriptionDialog(
-    state: SubscriptionDialogState,
-    onUrlChange: (String) -> Unit,
-    onLoad: () -> Unit,
-    onSave: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.subscription_dialog_title)) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = state.url,
-                    onValueChange = onUrlChange,
-                    label = { Text(stringResource(R.string.subscription_url_label)) },
-                    // No artificial length limit: provider URLs with long tokens
-                    // must be pasteable and editable. A few lines keep the whole
-                    // URL visible instead of scrolling it horizontally.
-                    minLines = 2,
-                    maxLines = 3,
-                    enabled = !state.loading,
-                    isError = state.error != null,
-                    supportingText = {
-                        // One line with ellipsis: a wrapped hint must not inflate
-                        // the field at 200 % font.
-                        Text(
-                            text = state.error
-                                ?: stringResource(R.string.subscription_url_hint),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (state.loading) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp))
-                        Text(stringResource(R.string.subscription_loading))
-                    }
-                }
-                state.preview?.let { SubscriptionPreviewContent(it.subscription) }
-            }
-        },
-        confirmButton = {
-            if (state.preview == null) {
-                TextButton(onClick = onLoad, enabled = !state.loading) {
-                    Text(stringResource(R.string.subscription_load))
-                }
-            } else {
-                TextButton(onClick = onSave, enabled = !state.loading) {
-                    Text(stringResource(R.string.subscription_done))
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.subscription_cancel))
-            }
-        },
-    )
-}
-
-@Composable
-private fun UserinfoPreview(meta: SubscriptionMeta) {
-    val userinfo = meta.userinfo ?: return
-    SubscriptionTrafficInfo(traffic = userinfo.toTraffic())
-}
-
-@Composable
-private fun SubscriptionPreviewContent(subscription: LoadedSubscription) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SubscriptionTitle(title = subscription.meta.title)
-        Text(
-            text = stringResource(
-                R.string.subscription_meta_servers,
-                subscription.outbounds.count { it.tag.isNotEmpty() },
-            ),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        UserinfoPreview(subscription.meta)
-        if (subscription.warnings.isNotEmpty()) {
-            val warnings = remember(subscription.warnings) {
-                SubscriptionWarnings.summarize(subscription.warnings)
-            }
-            // Collapsed by default: warnings can quote a whole provider
-            // response and must not turn the dialog into a full-screen page (D1).
-            CollapsibleSection(
-                title = stringResource(
-                    R.string.subscription_warnings_title,
-                    subscription.warnings.size,
-                ),
-                initiallyExpanded = false,
-            ) {
-                warnings.shown.forEach { warning ->
-                    Text(
-                        text = warning,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (warnings.hidden > 0) {
-                    Text(
-                        text = stringResource(
-                            R.string.subscription_servers_more,
-                            warnings.hidden,
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-        if (subscription.outbounds.isNotEmpty()) {
-            CollapsibleSection(
-                title = stringResource(
-                    R.string.subscription_servers_title,
-                    subscription.outbounds.size,
-                ),
-                initiallyExpanded = false,
-            ) {
-                subscription.outbounds.take(PREVIEW_SERVERS).forEach { outbound ->
-                    val display = ServerDisplayParser.parse(outbound)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        ServerFlag(flag = display.flag)
-                        Text(
-                            text = display.name,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (subscription.outbounds.size > PREVIEW_SERVERS) {
-                    Text(
-                        text = stringResource(
-                            R.string.subscription_servers_more,
-                            subscription.outbounds.size - PREVIEW_SERVERS,
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Header with an arrow; the body animates open/closed. */
-@Composable
-private fun CollapsibleSection(
-    title: String,
-    initiallyExpanded: Boolean,
-    content: @Composable () -> Unit,
-) {
-    var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
-    val rotation by animateFloatAsState(
-        targetValue = disclosureRotation(!expanded),
-        animationSpec = tween(durationMillis = 200),
-        label = "sectionArrow",
-    )
-    Column {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = SvSize.minTouch)
-                .clickable(
-                    onClickLabel = stringResource(
-                        if (expanded) R.string.action_collapse else R.string.action_expand,
-                    ),
-                ) { expanded = !expanded },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Filled.KeyboardArrowDown,
-                contentDescription = null,
-                modifier = Modifier
-                    .size(SvSize.iconSmall)
-                    .graphicsLayer { rotationZ = rotation },
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(start = SvSpacing.xs),
-            )
-        }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(SvSpacing.xxs)) {
-                content()
-            }
-        }
-    }
-}
-
-private const val PREVIEW_SERVERS = 8

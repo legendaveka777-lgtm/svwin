@@ -1,7 +1,11 @@
 package su.svwin.ui.servers
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import su.svwin.data.networkCacheKey
 
@@ -90,6 +94,137 @@ class SpeedProbeTest {
         cache.put("inf", Double.POSITIVE_INFINITY)
 
         assertEquals(0, cache.size())
+    }
+
+    @Test
+    fun speedConstantsMatchTheHonestSequentialProbe() {
+        assertEquals(256 * 1024, SPEED_BYTES_DEFAULT)
+        assertEquals(3, SPEED_SAMPLES)
+        assertEquals(1, SPEED_WARMUP_SAMPLES)
+        assertEquals(2, SPEED_MIN_SAMPLES)
+        // Sequential: parallel downloads share the link and under-report.
+        assertEquals(1, SPEED_MAX_PARALLEL)
+        assertEquals(5_000L, SPEED_TIMEOUT_MS)
+        assertEquals(10 * 60 * 1000L, SPEED_CACHE_TTL_MS)
+    }
+
+    // --- ServerSpeedStore: per-network, TTL-bounded ---
+
+    @Test
+    fun speedStoreFiltersByNetworkAndExpiresAfterTheTtl() {
+        ServerSpeedStore.reset()
+        try {
+            val start = 1_000L
+            ServerSpeedStore.record(mapOf("wifi-server" to 10.0), "wifi", start)
+            ServerSpeedStore.record(mapOf("cell-server" to 20.0), "cellular", start)
+
+            assertEquals(mapOf("wifi-server" to 10.0), ServerSpeedStore.speedsFor("wifi", start))
+            assertEquals(mapOf("cell-server" to 20.0), ServerSpeedStore.speedsFor("cellular", start))
+            // The plain flow keeps every fresh entry for the UI.
+            assertEquals(setOf("wifi-server", "cell-server"), ServerSpeedStore.speeds.value.keys)
+
+            val expired = start + ServerSpeedStore.TTL_MS + 1
+            assertTrue(ServerSpeedStore.speedsFor("wifi", expired).isEmpty())
+        } finally {
+            ServerSpeedStore.reset()
+        }
+    }
+
+    @Test
+    fun speedStoreKeepsTheLegacyNetworklessRecordForEveryNetwork() {
+        ServerSpeedStore.reset()
+        try {
+            ServerSpeedStore.record(mapOf("a" to 12.0))
+
+            assertEquals(mapOf("a" to 12.0), ServerSpeedStore.speedsFor("wifi"))
+            assertEquals(mapOf("a" to 12.0), ServerSpeedStore.speedsFor("cellular"))
+        } finally {
+            ServerSpeedStore.reset()
+        }
+    }
+
+    // --- median / sampled probe ---
+
+    private val raw = JSONObject("""{"settings":{"vnext":[{"address":"a.example.com","port":443}]}}""")
+
+    @Test
+    fun medianSpeedIgnoresOutliersAndGarbage() {
+        assertEquals(10.0, medianSpeed(listOf(5.0, 100.0, 10.0))!!, 0.0)
+        assertEquals(25.0, medianSpeed(listOf(10.0, 20.0, 30.0, 40.0))!!, 0.0)
+        // NaN, negative, zero and infinite entries are not measurements.
+        assertEquals(
+            15.0,
+            medianSpeed(listOf(Double.NaN, -1.0, 0.0, 10.0, 20.0, Double.POSITIVE_INFINITY))!!,
+            0.0,
+        )
+        assertNull(medianSpeed(emptyList()))
+    }
+
+    @Test
+    fun sampledSpeedDropsTheWarmupAndTakesTheMedian() = runTest {
+        val answers = listOf(1.0, 30.0, 10.0)
+        var index = 0
+        val probe = SampledSpeedProbe(SpeedProbe { _, _ -> answers[index++] })
+
+        // 3 samples: warmup 1.0 is dropped; median(30, 10) = 20.
+        assertEquals(20.0, probe.speed(raw, 1024)!!, 0.0)
+        assertEquals(SPEED_SAMPLES, index)
+    }
+
+    @Test
+    fun sampledSpeedShowsNothingUntilEnoughSamplesMeasured() = runTest {
+        val answers = listOf<Double?>(null, 10.0, null, null)
+        var index = 0
+        val probe = SampledSpeedProbe(SpeedProbe { _, _ -> answers[index++] })
+
+        assertNull(probe.speed(raw, 1024))
+    }
+
+    @Test
+    fun sampledSpeedTreatsACrashAsNoSample() = runTest {
+        val answers = listOf<Double?>(null, 10.0, 20.0, 30.0)
+        var index = 0
+        val probe = SampledSpeedProbe(
+            SpeedProbe { _, _ ->
+                if (index == 0) {
+                    index++
+                    error("native boom")
+                }
+                answers[index++]
+            },
+        )
+
+        // The warmup crashed; median of the two remaining samples (10, 20) = 15.
+        assertEquals(15.0, probe.speed(raw, 1024)!!, 0.0)
+    }
+
+    @Test
+    fun sampledSpeedRethrowsCancellation() = runTest {
+        val probe = SampledSpeedProbe(
+            SpeedProbe { _, _ -> throw CancellationException("cancelled") },
+        )
+
+        var cancelled = false
+        try {
+            probe.speed(raw, 1024)
+        } catch (expected: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
+    }
+
+    @Test
+    fun sampledSpeedWithoutAnOutboundDoesNotProbe() = runTest {
+        var calls = 0
+        val probe = SampledSpeedProbe(
+            SpeedProbe { _, _ ->
+                calls++
+                10.0
+            },
+        )
+
+        assertNull(probe.speed(null, 1024))
+        assertEquals(0, calls)
     }
 
     // --- formatting / network identity ---

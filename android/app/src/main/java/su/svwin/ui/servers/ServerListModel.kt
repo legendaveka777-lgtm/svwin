@@ -6,6 +6,7 @@ import su.svwin.data.OutboundEndpoint
 import su.svwin.data.ServerOrder
 import su.svwin.data.ServerWhitelist
 import su.svwin.data.SubscriptionOutbound
+import su.svwin.data.SubscriptionRecord
 import su.svwin.vpn.VpnStatus
 
 /** What a server row shows: flag, human name and protocol. */
@@ -37,6 +38,12 @@ sealed interface PingState {
         val ms: Long,
         val tcpMs: Long? = null,
         val realFailure: PingFailure? = null,
+        /**
+         * Raw TCP handshake samples behind [tcpMs] (see [aggregateTcpSamples]):
+         * their spread is the jitter the rating penalises. Empty for a single
+         * handshake or a native report, which carries no samples.
+         */
+        val tcpSamples: List<Long> = emptyList(),
     ) : PingState {
         /**
          * True when [ms] is the through-tunnel latency (a real HTTP answer).
@@ -98,11 +105,45 @@ fun pingStateFor(outbound: SubscriptionOutbound, pings: Map<String, PingState>):
     pings[pingKey(outbound)] ?: pings[outbound.tag] ?: PingState.Idle
 
 /**
+ * One server with everything the ranking needs, resolved once: sorting inside
+ * a comparator would re-read the outbound JSON on every comparison.
+ */
+private data class RankedServer(
+    val server: SubscriptionOutbound,
+    val rating: ServerRating,
+    val real: Boolean,
+    val whitelist: Boolean,
+    val index: Int,
+)
+
+private fun rankedServer(
+    server: SubscriptionOutbound,
+    state: PingState,
+    index: Int,
+    whitelist: Boolean = false,
+): RankedServer = RankedServer(
+    server = server,
+    rating = ServerRating.compute(state),
+    real = state is PingState.Ok && state.isReal,
+    whitelist = whitelist,
+    index = index,
+)
+
+/** Rating order inside one group: real-first, score, RTT, input index, tag. */
+private val SERVER_RANKING: Comparator<RankedServer> =
+    Comparator<RankedServer> { a, b ->
+        ServerRating.compareForRanking(
+            a.rating.score, a.real, a.rating.rttMs, a.index,
+            b.rating.score, b.real, b.rating.rttMs, b.index,
+        )
+    }.thenBy { it.server.tag }
+
+/**
  * Failover plan order: the first (selected) server stays first - the user
- * chose it - and the rest is sorted by server RTT when [order] is
- * [ServerOrder.PING] (the stable handshake time, see [sortServersByPing]).
- * Unmeasured, failed and checking servers keep the list order after every
- * measured one, so a ping run can never drop a server from the plan.
+ * chose it - and the rest is ranked when [order] is [ServerOrder.PING]
+ * (see [sortServersByPing]). Unmeasured, failed and checking servers keep the
+ * list order after every measured one, so a ping run can never drop a server
+ * from the plan.
  */
 fun orderFailoverServers(
     servers: List<SubscriptionOutbound>,
@@ -110,9 +151,10 @@ fun orderFailoverServers(
     pings: Map<String, PingState>,
 ): List<SubscriptionOutbound> {
     if (order != ServerOrder.PING || servers.size <= 2) return servers
-    val rest = servers.drop(1).sortedBy { outbound ->
-        (pingStateFor(outbound, pings) as? PingState.Ok)?.rttMs ?: Long.MAX_VALUE
-    }
+    val rest = servers.drop(1)
+        .mapIndexed { index, server -> rankedServer(server, pingStateFor(server, pings), index) }
+        .sortedWith(SERVER_RANKING)
+        .map { it.server }
     return listOf(servers.first()) + rest
 }
 
@@ -358,28 +400,16 @@ object ServerGroups {
 fun toggleCollapsed(collapsed: Set<String>, title: String): Set<String> =
     if (title in collapsed) collapsed - title else collapsed + title
 
-/** Rank for ping sorting: measured answers first, unknown last. */
-private fun pingRank(state: PingState?): Int = when (state) {
-    is PingState.Ok -> 0
-    PingState.Checking -> 1
-    is PingState.Failed -> 2
-    PingState.Unavailable -> 3
-    PingState.Idle, null -> 4
-}
-
 /**
- * Sorts by the server RTT ascending ([PingState.Ok.rttMs], the TCP handshake):
- * the stable, repeatable number a user reads as "ping".
+ * Sorts by the server rating ([ServerRating]), one order shared with auto
+ * selection: a real answer before a TCP-only fallback, a measured server
+ * before an unmeasured one, a higher score, a lower server RTT
+ * ([PingState.Ok.rttMs], the stable handshake), then the list order and tag.
  *
  * The through-tunnel latency is deliberately not a ranking key: it contains
  * the TLS/REALITY handshake, which dominates it and makes the order jump
  * between runs (a 969 ms row next to a 83 ms TCP one is the same server).
- * It only breaks a tie: a real answer before a TCP-only fallback, then the
- * smaller tunnel time. Reachability filtering stays with
- * [filterAvailableServers].
- *
- * Each server's state is resolved once and carried through the sort: resolving
- * it inside the comparator would re-read the outbound JSON on every comparison.
+ * Reachability filtering stays with [filterAvailableServers].
  *
  * [whitelistMarkers] (see [ServerWhitelist]) keeps the provider's whitelist
  * servers after every normal one: they have hard limits, so ping sorting must
@@ -391,18 +421,16 @@ fun sortServersByPing(
     pings: Map<String, PingState>,
     whitelistMarkers: List<String> = emptyList(),
 ): List<SubscriptionOutbound> = servers
-    .map { server ->
-        Triple(server, pingStateFor(server, pings), ServerWhitelist.matches(server, whitelistMarkers))
+    .mapIndexed { index, server ->
+        rankedServer(
+            server = server,
+            state = pingStateFor(server, pings),
+            index = index,
+            whitelist = ServerWhitelist.matches(server, whitelistMarkers),
+        )
     }
-    .sortedWith(
-        compareBy<Triple<SubscriptionOutbound, PingState, Boolean>> { if (it.third) 1 else 0 }
-            .thenBy { pingRank(it.second) }
-            .thenBy { (it.second as? PingState.Ok)?.rttMs ?: Long.MAX_VALUE }
-            .thenBy { (it.second as? PingState.Ok)?.let { ok -> if (ok.isReal) 0 else 1 } ?: 2 }
-            .thenBy { (it.second as? PingState.Ok)?.ms ?: Long.MAX_VALUE }
-            .thenBy { it.first.tag },
-    )
-    .map { it.first }
+    .sortedWith(compareBy<RankedServer> { if (it.whitelist) 1 else 0 }.then(SERVER_RANKING))
+    .map { it.server }
 
 /** Keeps servers that answered or are still being probed. */
 fun filterAvailableServers(
@@ -555,4 +583,31 @@ private fun pingFailureFromNative(kind: String?, hasError: Boolean): PingFailure
 /** `error_kind` as a Kotlin value; `""`/`"null"` mean "no kind". */
 private fun JSONObject.errorKind(): String? =
     optString("error_kind").takeIf { it.isNotEmpty() && it != "null" }
+
+/**
+ * The subscription the quick picker shows: the one the user tapped in the
+ * sheet, falling back to the active record, then to the first saved one.
+ * `null` only when nothing is saved, so a stale id never hides the list.
+ */
+fun pickerSubscription(
+    records: List<SubscriptionRecord>,
+    selectedId: String?,
+    activeId: String?,
+): SubscriptionRecord? = records.firstOrNull { it.id == selectedId }
+    ?: records.firstOrNull { it.id == activeId }
+    ?: records.firstOrNull()
+
+/**
+ * Speed of [outbound] as the rows show it: the stable [pingKey] first, the
+ * plain tag for older states. Same lookup as [ServerRow], shared with the
+ * quick picker so both lists agree.
+ */
+fun speedFor(outbound: SubscriptionOutbound, speeds: Map<String, Double>): Double? =
+    speeds[pingKey(outbound)] ?: speeds[outbound.tag]
+
+/**
+ * One-decimal Mbps value (`12.3`), or `null` when no probe answered yet.
+ * The unit stays in the string resource so ru/en keep their own wording.
+ */
+fun speedMbpsValue(mbps: Double?): String? = mbps?.let(::formatSpeedMbps)
 

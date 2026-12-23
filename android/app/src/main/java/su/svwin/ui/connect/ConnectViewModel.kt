@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +27,7 @@ import su.svwin.data.LogLevel
 import su.svwin.data.OutboundEndpoint
 import su.svwin.data.SubscriptionOutbound
 import su.svwin.data.SubscriptionState
+import su.svwin.data.SubscriptionsState
 import su.svwin.svwinApp
 import su.svwin.ui.servers.PingController
 import su.svwin.ui.servers.PingState
@@ -37,10 +39,27 @@ import su.svwin.ui.servers.toggleCollapsed
 import su.svwin.vpn.AutoPhase
 import su.svwin.vpn.DisconnectStateMachine
 import su.svwin.vpn.HealthState
+import su.svwin.vpn.NetworkState
 import su.svwin.vpn.SvWinVpnService
+import su.svwin.vpn.currentNetworkKey
+import su.svwin.vpn.networkState
 import su.svwin.vpn.VpnSession
 import su.svwin.vpn.VpnState
 import su.svwin.vpn.VpnStatus
+
+/** How often a visible, not-connected screen re-measures its server. */
+const val PING_REFRESH_INTERVAL_MS = 60_000L
+
+/**
+ * Whether the periodic re-measure runs: only while the screen is visible,
+ * the tunnel is not connected and a network exists. Pure so the policy is
+ * unit tested without a ViewModel.
+ */
+fun shouldRefreshPings(
+    visible: Boolean,
+    connected: Boolean,
+    networkAvailable: Boolean,
+): Boolean = visible && !connected && networkAvailable
 
 class ConnectViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -52,6 +71,8 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
     private var connectJob: Job? = null
     private var lastStatsAt = 0L
     private var pingedSignature: String? = null
+    private var screenVisible = false
+    private var refreshJob: Job? = null
     private val disconnectMachine = DisconnectStateMachine(
         status = VpnState.status,
         error = VpnState.error,
@@ -90,6 +111,7 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
                         AutoPhase.PING -> AutoModePhase.PING
                         AutoPhase.SPEED -> AutoModePhase.SPEED
                     },
+                    restricted = it.restricted,
                 )
             }
         }
@@ -122,6 +144,9 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0L)
     /** Shared process-wide subscription state: one parse for every screen. */
     val subscription: StateFlow<SubscriptionState> = stores.subscription
+
+    /** Every saved subscription plus the active one (quick picker, subscription row). */
+    val subscriptions: StateFlow<SubscriptionsState> = stores.subscriptions
 
     /** Settings the Connect screen reads directly (speed row, MTU, ...). */
     val settings: StateFlow<AppSettings> = stores.settings
@@ -232,6 +257,11 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { subscriptionRepository.select(tag) }
     }
 
+    /** Makes [subscriptionId] active and chooses [tag] inside it, atomically. */
+    fun activateServer(subscriptionId: String, tag: String) {
+        viewModelScope.launch { subscriptionRepository.activateServer(subscriptionId, tag) }
+    }
+
     /** Probes every server of the loaded subscription (bounded parallelism). */
     fun testPing() {
         val servers = subscription.value.selectableOutbounds
@@ -245,6 +275,7 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
      * the «Тест пинга» button and by the ping filters.
      */
     fun testPingIfNeeded() {
+        if (networkState(getApplication()) == NetworkState.UNAVAILABLE) return
         val servers = subscription.value.selectableOutbounds
         if (servers.isEmpty()) return
         val targets = pingTargets(servers, subscription.value.selectedTag, PingTrigger.AUTO)
@@ -260,6 +291,44 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
     fun cancelPing() {
         pingedSignature = null
         pingController.cancel()
+    }
+
+    /**
+     * Tracks whether the screen is on screen. While it is, and the tunnel is
+     * not connected, the selected server is re-measured once a minute
+     * ([PING_REFRESH_INTERVAL_MS]): a server that rotted while the screen sat
+     * idle gets a fresh number instead of a stale one. Leaving the screen or
+     * connecting stops the ticker; coming back checks immediately (the
+     * signature check makes that a no-op when the data is still fresh).
+     */
+    fun setVisible(visible: Boolean) {
+        screenVisible = visible
+        if (!visible) {
+            stopRefreshLoop()
+            return
+        }
+        startRefreshLoop()
+    }
+
+    private fun startRefreshLoop() {
+        if (refreshJob?.isActive == true) return
+        refreshJob = viewModelScope.launch {
+            while (shouldRefreshNow()) {
+                testPingIfNeeded()
+                delay(PING_REFRESH_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun shouldRefreshNow(): Boolean = shouldRefreshPings(
+        visible = screenVisible,
+        connected = VpnState.status.value == VpnStatus.CONNECTED,
+        networkAvailable = networkState(getApplication()) != NetworkState.UNAVAILABLE,
+    )
+
+    private fun stopRefreshLoop() {
+        refreshJob?.cancel()
+        refreshJob = null
     }
 
     fun toggleOnlyAvailable() {
@@ -336,6 +405,7 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        stopRefreshLoop()
         disconnectMachine.cancel()
         pingController.cancel()
         super.onCleared()
@@ -349,8 +419,14 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
         meter.reset()
     }
 
+    /**
+     * Identity of one ping run: the network it ran on plus every server.
+     * A changed network (wifi -> cellular) invalidates the cached results,
+     * because a latency measured on another link says nothing about this one.
+     */
     private fun pingSignature(servers: List<SubscriptionOutbound>): String =
-        servers.joinToString("|") { "${it.tag}@${OutboundEndpoint.format(it.raw)}" }
+        currentNetworkKey(getApplication()) + "|" +
+            servers.joinToString("|") { "${it.tag}@${OutboundEndpoint.format(it.raw)}" }
 
     private fun fail(message: String) {
         VpnState.status.value = VpnStatus.ERROR

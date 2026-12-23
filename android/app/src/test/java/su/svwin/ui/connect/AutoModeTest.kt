@@ -81,19 +81,41 @@ class AutoModeTest {
     }
 
     @Test
-    fun tunnelLatencyBreaksAnEqualRttTie() {
-        val slowerTunnel = server("a")
-        val fasterTunnel = server("b")
+    fun anEqualRttTieKeepsTheListOrder() {
+        // The tunnel latency is noisy (handshake included), so the rating only
+        // ranks by the stable server RTT; on a full tie the list order wins.
+        val first = server("a")
+        val second = server("b")
         val picked = pickBestServer(
-            servers = listOf(slowerTunnel, fasterTunnel),
+            servers = listOf(first, second),
             results = results(
-                slowerTunnel to PingState.Ok(200, tcpMs = 30),
-                fasterTunnel to PingState.Ok(60, tcpMs = 30),
+                first to PingState.Ok(200, tcpMs = 30),
+                second to PingState.Ok(60, tcpMs = 30),
             ),
             selectedTag = null,
         )
 
-        assertEquals("b", picked?.server?.tag)
+        assertEquals("a", picked?.server?.tag)
+    }
+
+    @Test
+    fun aTcpOnlyServerWithACachedSpeedStillLosesToARealAnswer() {
+        val tcpOnly = server("tcp")
+        val real = server("real")
+        val picked = pickBestServer(
+            servers = listOf(tcpOnly, real),
+            results = results(
+                tcpOnly to PingState.Ok(10, realFailure = PingFailure.TIMEOUT),
+                real to PingState.Ok(400),
+            ),
+            selectedTag = null,
+            // The cached 999 Mbit/s belongs to a TCP-only answer: it did not
+            // carry traffic, so it cannot outrank a working server.
+            speeds = mapOf(pingKey(tcpOnly) to 999.0),
+        )
+
+        assertEquals("real", picked?.server?.tag)
+        assertFalse(picked!!.usedFallback)
     }
 
     @Test
@@ -362,7 +384,7 @@ class AutoModeTest {
                 speedHosts += host
                 when (host) {
                     "s0.example.com" -> 1.0
-                    "s1.example.com" -> 30.0
+                    "s1.example.com" -> 100.0
                     else -> 5.0
                 }
             },
@@ -370,15 +392,15 @@ class AutoModeTest {
 
         val selection = selector.select(servers, selectedTag = "s0", considerSpeed = true)
 
-        // 3 waves x 8 s + one speed wave: the old flat 30 s guard would have
-        // cut this run before the speed phase even started.
-        assertEquals(42_000L, autoProbeBudgetMs(servers.size, considerSpeed = true))
-        assertEquals(34_000L, testScheduler.currentTime)
-        assertEquals(39, selection?.results?.size)
+        // Budget split: 30 s of ping (two full waves) then 30 s of speed,
+        // where the two candidates run one after another (2 x 10 s).
+        assertEquals(AUTO_PROBE_BUDGET_MAX_MS, autoProbeBudgetMs(servers.size, considerSpeed = true))
+        assertEquals(50_000L, testScheduler.currentTime)
+        assertEquals(2 * PingPool.MAX_PARALLEL, selection?.results?.size)
         assertFalse(selection!!.usedFallback)
-        // s0 has the best ping but s1 measured 30 Mbit/s: speed decides.
+        // s0 has the best ping but s1 measured 100 Mbit/s: speed decides.
         assertEquals("s1", selection.server.tag)
-        assertEquals(setOf("s0.example.com", "s1.example.com", "s2.example.com"), speedHosts.toSet())
+        assertEquals(setOf("s0.example.com", "s1.example.com"), speedHosts.toSet())
     }
 
     // --- pickBestServer / topPingCandidates: speed-aware ranking ---
@@ -422,7 +444,7 @@ class AutoModeTest {
     }
 
     @Test
-    fun speedsOutsideTenPercentAreDecisive() {
+    fun aDecisiveSpeedDifferenceBeatsABetterPing() {
         val goodPing = server("a")
         val muchFaster = server("b")
         val picked = pickBestServer(
@@ -432,8 +454,9 @@ class AutoModeTest {
                 muchFaster to PingState.Ok(200),
             ),
             selectedTag = "a",
-            // 28 < 32 * 0.9 = 28.8: not tied, speed wins over ping.
-            speeds = mapOf(pingKey(goodPing) to 28.0, pingKey(muchFaster) to 32.0),
+            // Speed is 40% of the rating: a 2 vs 50 Mbit/s gap outweighs the
+            // 100 ms latency advantage, a 28 vs 32 one does not.
+            speeds = mapOf(pingKey(goodPing) to 2.0, pingKey(muchFaster) to 50.0),
         )
 
         assertEquals("b", picked?.server?.tag)
@@ -461,7 +484,7 @@ class AutoModeTest {
     }
 
     @Test
-    fun topPingCandidatesRankRealBeforeTcpOnlyAndLimitToThree() {
+    fun topPingCandidatesRankRealBeforeTcpOnlyAndLimitToTwo() {
         val a = server("a")
         val b = server("b")
         val c = server("c")
@@ -478,15 +501,17 @@ class AutoModeTest {
             ),
         )
 
-        // Real answers first (b, a), then TCP-only by ms (d); c is cut off.
-        assertEquals(listOf("b", "a", "d"), candidates.map { it.tag })
+        // Real answers first (b, a); TCP-only servers are cut off by the
+        // two-candidate limit even with a lower ms.
+        assertEquals(listOf("b", "a"), candidates.map { it.tag })
+        assertEquals(2, AUTO_SPEED_TOP_CANDIDATES)
         assertEquals(emptyList<SubscriptionOutbound>(), topPingCandidates(listOf(a), results(a to PingState.Ok(1)), limit = 0))
     }
 
     // --- AutoServerSelector: the speed phase ---
 
     @Test
-    fun selectorMeasuresOnlyTheTopThreeByPingAndPicksTheFastestSpeed() = runTest {
+    fun selectorMeasuresOnlyTheTopTwoByRatingAndPicksTheBestScore() = runTest {
         val servers = listOf("a", "b", "c", "d", "e").map { server(it, "$it.example.com") }
         val pings = mapOf(
             "a.example.com" to 500L,
@@ -521,11 +546,11 @@ class AutoModeTest {
 
         assertEquals("c", selection?.server?.tag)
         assertEquals(SPEED_BYTES_DEFAULT, probedBytes)
-        assertEquals(setOf("b.example.com", "c.example.com", "d.example.com"), probedHosts.toSet())
+        assertEquals(setOf("b.example.com", "c.example.com"), probedHosts.toSet())
         assertEquals(40.0, selection?.speeds?.get(pingKey(servers[2])))
         val speedProgress = progress.filter { it.phase == AutoModePhase.SPEED }
-        assertEquals(AutoModeProgress(3, 3, AutoModePhase.SPEED), speedProgress.last())
-        assertEquals(listOf(1, 2, 3), speedProgress.map { it.done })
+        assertEquals(AutoModeProgress(2, 2, AutoModePhase.SPEED), speedProgress.last())
+        assertEquals(listOf(1, 2), speedProgress.map { it.done })
     }
 
     @Test
@@ -567,11 +592,11 @@ class AutoModeTest {
             },
         )
 
-        // b has the better ping but its speed probe crashed: a's measured
-        // speed is the only one, so a wins.
+        // b has the better ping but its speed probe crashed: it is rated on
+        // latency alone, which still beats a's slow measured speed.
         val selection = selector.select(listOf(a, b), selectedTag = "b", considerSpeed = true)
 
-        assertEquals("a", selection?.server?.tag)
+        assertEquals("b", selection?.server?.tag)
     }
 
     @Test
@@ -586,19 +611,19 @@ class AutoModeTest {
                 if (host == "s2.example.com") delay(10_000) else delay(1_000)
                 when (host) {
                     "s0.example.com" -> 2.0
-                    "s1.example.com" -> 30.0
+                    "s1.example.com" -> 100.0
                     else -> 99.0
                 }
             },
         )
 
-        // 4 s total: 2 s of ping (instant here) and 2 s of speed. s0 and s1
-        // finish, s2 is cut - the two measured speeds still decide.
-        val selection = selector.select(servers, null, considerSpeed = true, budgetMs = 4_000)
+        // 6 s total: the ping is instant, 3 s of speed. s0 and s1 measure one
+        // after another, s2 is not even a candidate (top-2).
+        val selection = selector.select(servers, null, considerSpeed = true, budgetMs = 6_000)
 
         assertEquals("s1", selection?.server?.tag)
         assertEquals(2, selection?.speeds?.size)
-        assertEquals(30.0, selection?.speeds?.get(pingKey(servers[1])))
+        assertEquals(100.0, selection?.speeds?.get(pingKey(servers[1])))
     }
 
     @Test
@@ -619,21 +644,21 @@ class AutoModeTest {
         )
 
         selector.select(servers, null, considerSpeed = true, networkKey = "wifi")
-        assertEquals(3, speedCalls)
+        assertEquals(2, speedCalls)
 
         // Same network, within TTL: no new downloads.
         val cachedRun = selector.select(servers, null, considerSpeed = true, networkKey = "wifi")
-        assertEquals(3, speedCalls)
-        assertEquals(3, cachedRun?.speeds?.size)
+        assertEquals(2, speedCalls)
+        assertEquals(2, cachedRun?.speeds?.size)
 
         // Another network: measurements are per-network, so probe again.
         selector.select(servers, null, considerSpeed = true, networkKey = "cellular")
-        assertEquals(6, speedCalls)
+        assertEquals(4, speedCalls)
 
         // Past the TTL the wifi entries are measured again.
         now += 600_001L
         selector.select(servers, null, considerSpeed = true, networkKey = "wifi")
-        assertEquals(9, speedCalls)
+        assertEquals(6, speedCalls)
     }
 
     @Test
@@ -668,7 +693,7 @@ class AutoModeTest {
     }
 
     @Test
-    fun speedProbesRunInParallelUpToTheBound() = runTest {
+    fun speedProbesRunOneAtATime() = runTest {
         val active = AtomicInteger(0)
         val peak = AtomicInteger(0)
         val selector = AutoServerSelector(
@@ -693,7 +718,9 @@ class AutoModeTest {
             considerSpeed = true,
         )
 
-        assertEquals("all three candidates overlapped", 3, peak.get())
+        // One probe at a time: parallel downloads shared the link and each
+        // reported less than the server could carry.
+        assertEquals("never two speed probes at once", 1, peak.get())
     }
 
     // --- AutoServerSelector: the bandit phase ---
@@ -724,7 +751,7 @@ class AutoModeTest {
     }
 
     @Test
-    fun aWarmBanditReplacesTheFullSweepWithItsTopCandidates() = runTest {
+    fun aWarmBanditOnlyReordersTheFullSweep() = runTest {
         val servers = listOf("a", "b", "c", "d").map { server(it, "$it.example.com") }
         val probedHosts = mutableListOf<String>()
         val bandit = FakeBandit(
@@ -743,13 +770,14 @@ class AutoModeTest {
 
         val selection = selector.select(servers, selectedTag = null)
 
-        assertEquals("only the bandit top three: $probedHosts", 3, probedHosts.size)
+        // Every server is still probed - the bandit only orders the sweep.
+        assertEquals("all four servers: $probedHosts", 4, probedHosts.size)
         assertEquals(
-            setOf("d.example.com", "b.example.com", "a.example.com"),
-            probedHosts.toSet(),
+            listOf("d.example.com", "b.example.com", "a.example.com", "c.example.com"),
+            probedHosts,
         )
-        assertTrue(selection!!.server.tag in setOf("a", "b", "d"))
-        assertEquals("every probed outcome is fed back", 3, bandit.records.size)
+        assertNotNull(selection)
+        assertEquals("every probed outcome is fed back", 4, bandit.records.size)
     }
 
     @Test
@@ -829,6 +857,69 @@ class AutoModeTest {
         assertNull(failed.rttMs)
     }
 
+    @Test
+    fun aRunWhereNothingAnsweredRecordsNoFailures() = runTest {
+        val servers = listOf(server("a"), server("b"))
+        val bandit = FakeBandit(cold = true)
+        val selector = AutoServerSelector(
+            probe = PingProbe { _, _, _ -> PingState.Failed(PingFailure.TIMEOUT) },
+            tcpProbe = null,
+            dispatcher = UnconfinedTestDispatcher(testScheduler),
+            bandit = bandit,
+        )
+
+        selector.select(servers, selectedTag = null)
+
+        // No internet / blocked operator is not each server's fault: mass
+        // failures would cool every arm and make the next run retry them all.
+        assertTrue(bandit.records.isEmpty())
+    }
+
+    @Test
+    fun aTcpOnlyTimeoutCountsAsFailureWhenAnotherServerReallyAnswered() = runTest {
+        val a = server("a", "a.example.com")
+        val b = server("b", "b.example.com")
+        val bandit = FakeBandit(cold = false, order = listOf(pingKey(a), pingKey(b)))
+        val selector = AutoServerSelector(
+            probe = PingProbe { host, _, _ ->
+                if (host == "a.example.com") {
+                    PingState.Ok(80)
+                } else {
+                    PingState.Ok(40, realFailure = PingFailure.TIMEOUT)
+                }
+            },
+            tcpProbe = null,
+            dispatcher = UnconfinedTestDispatcher(testScheduler),
+            bandit = bandit,
+        )
+
+        selector.select(listOf(a, b), selectedTag = null)
+
+        val failed = bandit.records.first { it.key == pingKey(b) }
+        assertFalse(failed.success)
+        val good = bandit.records.first { it.key == pingKey(a) }
+        assertTrue(good.success)
+    }
+
+    @Test
+    fun tcpOnlyAnswersAloneDoNotPoisonTheBandit() = runTest {
+        val a = server("a", "a.example.com")
+        val b = server("b", "b.example.com")
+        val bandit = FakeBandit(cold = false, order = listOf(pingKey(a), pingKey(b)))
+        val selector = AutoServerSelector(
+            probe = PingProbe { _, _, _ ->
+                PingState.Ok(40, realFailure = PingFailure.TIMEOUT)
+            },
+            tcpProbe = null,
+            dispatcher = UnconfinedTestDispatcher(testScheduler),
+            bandit = bandit,
+        )
+
+        selector.select(listOf(a, b), selectedTag = null)
+
+        assertTrue(bandit.records.isEmpty())
+    }
+
     // --- UI strings / progress shape ---
 
     @Test
@@ -855,12 +946,16 @@ class AutoModeTest {
 
     @Test
     fun probeBudgetGrowsWithTheServerCountAndSpeed() {
-        // One wave: TCP + real + one speed wave + margin.
-        assertEquals(26_000L, autoProbeBudgetMs(2, considerSpeed = true))
-        // 39 servers = 3 waves; the old flat 30 s guard was shorter than this.
-        assertEquals(42_000L, autoProbeBudgetMs(39, considerSpeed = true))
-        assertEquals(32_000L, autoProbeBudgetMs(39, considerSpeed = false))
-        assertTrue(autoProbeBudgetMs(39, considerSpeed = true) > 30_000L)
+        // One wave: 3 TCP attempts + real, the full speed phase, margin.
+        assertEquals(52_000L, autoProbeBudgetMs(2, considerSpeed = true))
+        // 39 servers = 3 waves; the run is capped at a minute.
+        assertEquals(AUTO_PROBE_BUDGET_MAX_MS, autoProbeBudgetMs(39, considerSpeed = true))
+        assertEquals(50_000L, autoProbeBudgetMs(39, considerSpeed = false))
+        // The speed phase alone can pay for two sequential candidates.
+        assertEquals(30_000L, AUTO_SPEED_PHASE_BUDGET_MS)
+        assertTrue(
+            autoProbeBudgetMs(2, considerSpeed = true) >= AUTO_SPEED_PHASE_BUDGET_MS,
+        )
         // Capped: past a point a longer wait is not worth a better guess.
         assertEquals(AUTO_PROBE_BUDGET_MAX_MS, autoProbeBudgetMs(500, considerSpeed = true))
     }

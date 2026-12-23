@@ -100,6 +100,48 @@ object SubscriptionRefreshPolicy {
             hasNetwork = hasNetwork,
         )
 
+    /** Convenience overload reading one [SubscriptionRecord]'s own schedule. */
+    fun isDue(record: SubscriptionRecord, nowMillis: Long, hasNetwork: Boolean): Boolean =
+        isDue(
+            nowMillis = nowMillis,
+            nextRefreshAtMillis = record.nextRefreshAtMillis,
+            updatedAtMillis = record.updatedAt,
+            updateIntervalHours = record.loaded?.meta?.updateIntervalHours,
+            hasNetwork = hasNetwork,
+        )
+
+    /** Records whose background refresh is due now, in their stored order. */
+    fun dueRecords(
+        records: List<SubscriptionRecord>,
+        nowMillis: Long,
+        hasNetwork: Boolean,
+    ): List<SubscriptionRecord> = records.filter { isDue(it, nowMillis, hasNetwork) }
+
+    /**
+     * Persisted due time of [record], or one derived from its last fetch for a
+     * snapshot saved before schedules existed; `null` without either.
+     */
+    fun effectiveNextDue(record: SubscriptionRecord): Long? {
+        record.nextRefreshAtMillis?.let { return it }
+        val updatedAt = record.updatedAt ?: return null
+        return nextAfterSuccess(
+            nowMillis = updatedAt,
+            updateIntervalHours = record.loaded?.meta?.updateIntervalHours,
+            jitterFraction = jitterFractionFromSeed(updatedAt),
+        )
+    }
+
+    /** Next due time of [record] after a successful fetch, from its own meta. */
+    fun nextAfterSuccess(
+        record: SubscriptionRecord,
+        nowMillis: Long,
+        jitterFraction: Double,
+    ): Long = nextAfterSuccess(
+        nowMillis = nowMillis,
+        updateIntervalHours = record.loaded?.meta?.updateIntervalHours,
+        jitterFraction = jitterFraction,
+    )
+
     private fun saturatingAdd(a: Long, b: Long): Long =
         if (b > 0 && a > Long.MAX_VALUE - b) Long.MAX_VALUE else a + b
 

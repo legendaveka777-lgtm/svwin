@@ -141,3 +141,78 @@ data class SubscriptionState(
 
     fun withSelection(tag: String?): SubscriptionState = copy(selectedTag = tag)
 }
+
+/**
+ * One saved subscription of the multi-subscription store: the cached document
+ * ([url], [loaded], [updatedAt]) plus its own server choice, allowance and
+ * background-refresh schedule.
+ *
+ * [id] is stable for the lifetime of the record and is bound into the
+ * ciphertext of the stored blob, so one record's blob cannot be replayed as
+ * another's.
+ */
+data class SubscriptionRecord(
+    val id: String,
+    val url: String? = null,
+    val loaded: LoadedSubscription? = null,
+    val updatedAt: Long? = null,
+    val selectedTag: String? = null,
+    val traffic: SubscriptionTraffic? = null,
+    val nextRefreshAtMillis: Long? = null,
+    val refreshFailures: Int = 0,
+) {
+    /** Provider title from `meta.title`, trimmed; `null` when missing or blank. */
+    val title: String?
+        get() = loaded?.meta?.title?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** Entries that can be addressed and shown; cached like [SubscriptionState]. */
+    val selectableOutbounds: List<SubscriptionOutbound> by lazy {
+        loaded?.outbounds.orEmpty().filter { it.tag.isNotEmpty() }
+    }
+
+    /** The selected server, or `null` when nothing (valid) is selected. */
+    val selected: SubscriptionOutbound? by lazy {
+        selectableOutbounds.firstOrNull { it.tag == selectedTag }
+    }
+
+    val serverCount: Int get() = selectableOutbounds.size
+
+    fun withSelection(tag: String?): SubscriptionRecord = copy(selectedTag = tag)
+
+    /** Projection for the single-subscription consumers of [SubscriptionState]. */
+    fun toSubscriptionState(storageError: Boolean = false): SubscriptionState =
+        SubscriptionState(
+            url = url,
+            loaded = loaded,
+            updatedAt = updatedAt,
+            selectedTag = selectedTag,
+            storageError = storageError,
+            traffic = traffic ?: loaded?.meta?.userinfo?.toTraffic(),
+            nextRefreshAtMillis = nextRefreshAtMillis,
+            refreshFailures = refreshFailures,
+        )
+}
+
+/** All saved subscriptions plus which one is active. */
+data class SubscriptionsState(
+    val records: List<SubscriptionRecord> = emptyList(),
+    val activeId: String? = null,
+    val storageError: Boolean = false,
+) {
+    /** The active record; falls back to the first one when [activeId] is stale. */
+    val active: SubscriptionRecord?
+        get() = records.firstOrNull { it.id == activeId } ?: records.firstOrNull()
+
+    val isEmpty: Boolean get() = records.isEmpty()
+
+    /** Projection of the active subscription for the old single-state readers. */
+    val subscription: SubscriptionState
+        get() = active?.toSubscriptionState(storageError)
+            ?: SubscriptionState(storageError = storageError)
+}
+
+/** Outcome of saving one subscription; [id] is `null` on failure. */
+data class SubscriptionSaveResult(
+    val id: String?,
+    val error: SubscriptionError?,
+)

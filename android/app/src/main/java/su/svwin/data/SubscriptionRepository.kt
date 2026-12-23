@@ -12,11 +12,13 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
+import java.util.UUID
 import kotlin.io.encoding.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -45,7 +47,7 @@ sealed interface SubscriptionLoadResult {
 }
 
 /**
- * Loads subscriptions through the Rust core and caches the last saved result.
+ * Loads subscriptions through the Rust core and caches the saved results.
  *
  * [load] is a pure preview: it never writes to disk. Persisting happens only
  * in [save], after the user confirms.
@@ -53,16 +55,18 @@ sealed interface SubscriptionLoadResult {
  * `loadSubscription` is blocking network I/O, so it always runs on
  * [Dispatchers.IO] (`contracts/jni.md`, subscription-v1).
  *
- * The cache is one secret (): URL, raw document and timestamp are
- * serialized together and encrypted through [SecretCipher] (Android Keystore
- * in production) with the `subscription` purpose, then stored as a single
- * `enc.v1:subscription:<base64>` value. The Keystore key is shared with the
- * HWID settings; every blob is bound to its purpose as AAD, and randomized
- * encryption guarantees a fresh nonce, so a blob cannot be replayed as
- * another setting. Plaintext entries written by older versions are migrated
- * in place on the first read. If the snapshot cannot be decrypted or the
- * file is corrupt, the state is empty with [SubscriptionState.storageError]
- * instead of a crash; URL and payload are never logged.
+ * Several subscriptions are stored side by side. URL, raw document and
+ * timestamp of each record are serialized together and encrypted through
+ * [SecretCipher] (Android Keystore in production) with the `subscription`
+ * purpose, extended with the record id so the ciphertext is bound (as AAD)
+ * to the record it belongs to: a blob cannot be replayed as another
+ * subscription. The non-secret bookkeeping (record order, active id, chosen
+ * server tag, refresh schedule, allowance) lives in plain keys under the
+ * `subs.v2.` prefix. The single-subscription cache written by older versions
+ * (encrypted `snapshot` or plaintext `url`/`last_result`/`updated_at`) is
+ * migrated into one record on the first read. If one record cannot be
+ * decrypted, only that record is skipped and the state is flagged with
+ * [SubscriptionState.storageError]; URL and payload are never logged.
  */
 class SubscriptionRepository internal constructor(
     private val dataStore: DataStore<Preferences>,
@@ -82,7 +86,12 @@ class SubscriptionRepository internal constructor(
     @Volatile
     private var migrationError = false
 
-    val state: Flow<SubscriptionState> = flow {
+    /**
+     * Every saved subscription, in display order, with the active one marked.
+     * This is the primary stream; [state] is its active-subscription
+     * projection.
+     */
+    val subscriptions: Flow<SubscriptionsState> = flow {
         val migrationFailed = migrateOnce()
         emitAll(
             dataStore.data
@@ -94,10 +103,15 @@ class SubscriptionRepository internal constructor(
                         throw error
                     }
                 }
-                .map { preferences -> preferences.toState(migrationFailed) },
+                .map { preferences -> preferences.toSubscriptionsState(migrationFailed) },
         )
         // Keystore decryption and JSON parsing must not run on the main thread.
     }.flowOn(Dispatchers.Default)
+
+    /** Active-subscription projection kept for the old single-state readers. */
+    val state: Flow<SubscriptionState> = subscriptions
+        .map { it.subscription }
+        .flowOn(Dispatchers.Default)
 
     /**
      * Fetches [url] and parses the response without touching the saved state.
@@ -134,103 +148,215 @@ class SubscriptionRepository internal constructor(
     }
 
     /**
-     * Persists a confirmed subscription: URL, raw document and timestamp are
-     * encrypted into one snapshot. Returns the error, or `null` on success.
+     * Creates or updates one record and persists its URL, raw document and
+     * timestamp as one AAD-bound encrypted blob.
+     *
+     * The target is [existingId] when given, else the record with the same
+     * URL, else a new record with a fresh UUID. An updated record keeps its
+     * selected server only while that tag still exists, recomputes the
+     * allowance from `meta.userinfo`, and restarts the refresh schedule
+     * (next due one jittered interval out, no failures). [makeActive] false
+     * leaves the active record untouched (background refresh).
      */
     suspend fun save(
         url: String,
         subscription: LoadedSubscription,
         rawJson: String,
-    ): SubscriptionError? = try {
-        val snapshot = Snapshot(
-            url = url,
-            raw = rawJson,
-            updatedAt = System.currentTimeMillis(),
-        )
-        val encrypted = try {
-            encryptSnapshot(snapshot)
-        } catch (error: SecretCipherException) {
-            throw IOException("subscription cache could not be encrypted", error)
-        }
+        existingId: String? = null,
+        makeActive: Boolean = true,
+    ): SubscriptionSaveResult = try {
+        migrateOnce()
+        val now = System.currentTimeMillis()
+        var savedId: String? = null
         dataStore.edit { preferences ->
-            preferences[KEY_SNAPSHOT] = encrypted
-            preferences.remove(KEY_URL)
-            preferences.remove(KEY_RESULT)
-            preferences.remove(KEY_UPDATED_AT)
-            // The allowance belongs to the saved subscription: a provider
-            // without `subscription-userinfo` must not keep the previous one.
+            val ids = parseIds(preferences[KEY_IDS]).toMutableList()
+            var targetId = existingId?.takeIf { it in ids }
+            if (targetId == null) {
+                targetId = ids.firstOrNull { id -> preferences.readRecordUrl(id) == url }
+            }
+            val recordId = targetId ?: UUID.randomUUID().toString()
+            val isNew = targetId == null
+            if (isNew) ids.add(recordId)
+
+            val previousSelected = if (isNew) {
+                preferences[KEY_SELECTED_TAG]
+            } else {
+                preferences[recordSelectedKey(recordId)]
+            }
+            val selectedStillExists = previousSelected?.let { selected ->
+                subscription.outbounds.any { it.tag == selected && it.tag.isNotEmpty() }
+            } == true
+
+            val snapshot = Snapshot(url = url, raw = rawJson, updatedAt = now)
+            val encrypted = try {
+                encryptRecordSnapshot(recordId, snapshot)
+            } catch (error: SecretCipherException) {
+                throw IOException("subscription cache could not be encrypted", error)
+            }
+
+            preferences[KEY_IDS] = encodeIds(ids)
+            preferences[recordBlobKey(recordId)] = encrypted
+            if (selectedStillExists && previousSelected != null) {
+                preferences[recordSelectedKey(recordId)] = previousSelected
+            } else {
+                preferences.remove(recordSelectedKey(recordId))
+            }
             preferences.storeTraffic(
-                subscription.meta.userinfo?.toTraffic(updatedAtMillis = snapshot.updatedAt),
+                recordId,
+                subscription.meta.userinfo?.toTraffic(updatedAtMillis = now),
             )
-            // A fresh snapshot restarts the refresh schedule in the same
-            // atomic edit: next due one jittered interval out, no failures.
-            // The selected server and the HWID settings live elsewhere and
-            // are not touched here.
-            preferences[KEY_NEXT_REFRESH_AT] = SubscriptionRefreshPolicy.nextAfterSuccess(
-                nowMillis = snapshot.updatedAt ?: System.currentTimeMillis(),
-                updateIntervalHours = subscription.meta.updateIntervalHours,
-                jitterFraction = SubscriptionRefreshPolicy.randomJitterFraction(),
-            )
-            preferences[KEY_REFRESH_FAILURES] = 0
-            val selected = preferences[KEY_SELECTED_TAG]
-            val selectedStillExists = subscription.outbounds.any {
-                it.tag == selected && it.tag.isNotEmpty()
-            }
-            if (selected != null && !selectedStillExists) {
-                preferences.remove(KEY_SELECTED_TAG)
-            }
+            preferences[recordNextRefreshKey(recordId)] =
+                SubscriptionRefreshPolicy.nextAfterSuccess(
+                    nowMillis = now,
+                    updateIntervalHours = subscription.meta.updateIntervalHours,
+                    jitterFraction = SubscriptionRefreshPolicy.randomJitterFraction(),
+                )
+            preferences[recordFailuresKey(recordId)] = 0
+            if (makeActive) preferences[KEY_ACTIVE_ID] = recordId
+            // The legacy selection (left over from an old store) is now owned
+            // by the record, or was dropped as stale.
+            preferences.remove(KEY_SELECTED_TAG)
+            savedId = recordId
         }
-        null
+        SubscriptionSaveResult(savedId, null)
     } catch (error: IOException) {
-        SubscriptionError.StorageFailed(error.message.orEmpty())
+        SubscriptionSaveResult(null, SubscriptionError.StorageFailed(error.message.orEmpty()))
     }
 
     /**
-     * Persists the background-refresh schedule (next due time and failure
-     * streak). Timestamps and a counter are not secrets, so they stay as
-     * plain keys next to the encrypted snapshot. `null` clears the due time.
+     * Compatibility overload for callers written before multi-subscription:
+     * saves into the active record and returns only the error.
      */
-    suspend fun saveRefreshSchedule(nextRefreshAtMillis: Long?, consecutiveFailures: Int) {
-        try {
-            dataStore.edit { preferences ->
-                if (nextRefreshAtMillis == null) {
-                    preferences.remove(KEY_NEXT_REFRESH_AT)
-                } else {
-                    preferences[KEY_NEXT_REFRESH_AT] = nextRefreshAtMillis
-                }
-                preferences[KEY_REFRESH_FAILURES] = consecutiveFailures
+    @Deprecated(
+        "Use save(..., existingId, makeActive) and read SubscriptionSaveResult.error",
+        level = DeprecationLevel.WARNING,
+    )
+    suspend fun save(
+        url: String,
+        subscription: LoadedSubscription,
+        rawJson: String,
+    ): SubscriptionError? = save(url, subscription, rawJson, existingId = null, makeActive = true).error
+
+    /** Stores the chosen server of one record; `null` clears the choice. */
+    suspend fun selectServer(subscriptionId: String, tag: String?) {
+        editRecord(subscriptionId) { preferences, _ ->
+            if (tag.isNullOrEmpty()) {
+                preferences.remove(recordSelectedKey(subscriptionId))
+            } else {
+                preferences[recordSelectedKey(subscriptionId)] = tag
             }
-        } catch (error: IOException) {
-            Log.w(TAG, "cannot persist the refresh schedule")
         }
     }
 
-    /** Stores the chosen server tag; `null` clears the choice. */
-    suspend fun select(tag: String?) {
+    /** Makes [subscriptionId] active and stores its chosen server in one edit. */
+    suspend fun activateServer(subscriptionId: String, tag: String?) {
+        editRecord(subscriptionId) { preferences, _ ->
+            preferences[KEY_ACTIVE_ID] = subscriptionId
+            if (tag.isNullOrEmpty()) {
+                preferences.remove(recordSelectedKey(subscriptionId))
+            } else {
+                preferences[recordSelectedKey(subscriptionId)] = tag
+            }
+        }
+    }
+
+    /** Switches the active subscription. Unknown ids are ignored. */
+    suspend fun selectSubscription(subscriptionId: String) {
+        editRecord(subscriptionId) { preferences, _ ->
+            preferences[KEY_ACTIVE_ID] = subscriptionId
+        }
+    }
+
+    /**
+     * Deletes one record and all its keys. When it was active, the first
+     * remaining record becomes active (or none). Returns whether it existed.
+     */
+    suspend fun removeSubscription(subscriptionId: String): Boolean {
+        var removed = false
         try {
             dataStore.edit { preferences ->
-                if (tag.isNullOrEmpty()) {
-                    preferences.remove(KEY_SELECTED_TAG)
-                } else {
-                    preferences[KEY_SELECTED_TAG] = tag
+                val ids = parseIds(preferences[KEY_IDS]).toMutableList()
+                if (!ids.remove(subscriptionId)) return@edit
+                removed = true
+                preferences.removeRecordKeys(subscriptionId)
+                preferences[KEY_IDS] = encodeIds(ids)
+                if (ids.isEmpty()) {
+                    preferences.remove(KEY_ACTIVE_ID)
+                } else if (preferences[KEY_ACTIVE_ID] == subscriptionId) {
+                    preferences[KEY_ACTIVE_ID] = ids.first()
                 }
+            }
+        } catch (error: IOException) {
+            Log.w(TAG, "cannot remove the subscription", error)
+        }
+        return removed
+    }
+
+    /** Persists the refresh schedule of one record (not secrets: plain keys). */
+    suspend fun saveRefreshSchedule(
+        subscriptionId: String,
+        nextRefreshAtMillis: Long?,
+        consecutiveFailures: Int,
+    ) {
+        editRecord(subscriptionId) { preferences, _ ->
+            if (nextRefreshAtMillis == null) {
+                preferences.remove(recordNextRefreshKey(subscriptionId))
+            } else {
+                preferences[recordNextRefreshKey(subscriptionId)] = nextRefreshAtMillis
+            }
+            preferences[recordFailuresKey(subscriptionId)] = consecutiveFailures
+        }
+    }
+
+    /** Compatibility wrapper: selects a server of the active record. */
+    suspend fun select(tag: String?) {
+        val activeId = activeRecordId() ?: return
+        selectServer(activeId, tag)
+    }
+
+    /** Compatibility wrapper: stores the schedule of the active record. */
+    suspend fun saveRefreshSchedule(nextRefreshAtMillis: Long?, consecutiveFailures: Int) {
+        val activeId = activeRecordId() ?: return
+        saveRefreshSchedule(activeId, nextRefreshAtMillis, consecutiveFailures)
+    }
+
+    /** Id of the active record (falling back to the first), or `null` when none. */
+    private suspend fun activeRecordId(): String? = try {
+        val preferences = dataStore.data.first()
+        val ids = parseIds(preferences[KEY_IDS])
+        preferences[KEY_ACTIVE_ID]?.takeIf { it in ids } ?: ids.firstOrNull()
+    } catch (error: IOException) {
+        null
+    }
+
+    /** Runs [block] for an existing record; unknown ids are ignored. */
+    private suspend fun editRecord(
+        subscriptionId: String,
+        block: (MutablePreferences, List<String>) -> Unit,
+    ) {
+        try {
+            dataStore.edit { preferences ->
+                val ids = parseIds(preferences[KEY_IDS])
+                if (subscriptionId !in ids) return@edit
+                block(preferences, ids)
             }
         } catch (error: IOException) {
             // The choice is not critical data: keep the old one on disk and log.
-            Log.w(TAG, "cannot persist the selected server", error)
+            Log.w(TAG, "cannot persist the subscription change", error)
         }
     }
 
     /**
-     * Migrates the plaintext cache once per repository. Returns true when the
-     * migration could not complete (the cache is then reported, not crashed).
+     * Migrates the legacy single-subscription cache once per repository.
+     * Returns true when the migration could not complete (the cache is then
+     * reported, not crashed).
      */
     private suspend fun migrateOnce(): Boolean {
         if (migrationDone) return migrationError
         return migrationLock.withLock {
             if (migrationDone) return@withLock migrationError
             migrationError = try {
-                migratePlaintext()
+                migrateLegacy()
                 false
             } catch (error: IOException) {
                 // Keystore unavailable or the file is corrupt: keep whatever is
@@ -243,89 +369,165 @@ class SubscriptionRepository internal constructor(
         }
     }
 
-    /** Encrypts legacy plaintext entries and removes them in the same atomic edit. */
-    private suspend fun migratePlaintext() {
+    /**
+     * Moves the old single snapshot (or plaintext cache) into the first record,
+     * carrying the selection, allowance and schedule over, and removes the old
+     * keys in the same atomic edit. Already migrated stores only get stray
+     * plaintext keys cleaned up, so it is idempotent.
+     */
+    private suspend fun migrateLegacy() {
         dataStore.edit { preferences ->
-            if (preferences[KEY_SNAPSHOT] != null) {
-                // The encrypted snapshot wins; never keep a plaintext copy next to it.
-                preferences.remove(KEY_URL)
-                preferences.remove(KEY_RESULT)
-                preferences.remove(KEY_UPDATED_AT)
+            if (preferences[KEY_IDS] != null) {
+                // The records win; never keep a plaintext copy next to them.
+                preferences.removeLegacyKeys()
                 return@edit
             }
-            val legacy = Snapshot(
+            val storedSnapshot = preferences[KEY_SNAPSHOT]
+            val plaintext = Snapshot(
                 url = preferences[KEY_URL],
                 raw = preferences[KEY_RESULT],
                 updatedAt = preferences[KEY_UPDATED_AT],
             )
-            if (legacy.isEmpty) return@edit
+            val snapshot = when {
+                storedSnapshot != null -> try {
+                    decryptSnapshot(storedSnapshot)
+                } catch (error: SecretCipherException) {
+                    throw IOException("subscription cache could not be decrypted", error)
+                } catch (error: IllegalArgumentException) {
+                    throw IOException("subscription cache is malformed", error)
+                }
+                !plaintext.isEmpty -> plaintext
+                // Nothing subscription-like to migrate; a lone selection stays
+                // on disk for the next save to adopt.
+                else -> return@edit
+            }
+            val id = UUID.randomUUID().toString()
             val encrypted = try {
-                encryptSnapshot(legacy)
+                encryptRecordSnapshot(id, snapshot)
             } catch (error: SecretCipherException) {
                 throw IOException("subscription cache could not be encrypted", error)
             }
-            preferences[KEY_SNAPSHOT] = encrypted
-            preferences.remove(KEY_URL)
-            preferences.remove(KEY_RESULT)
-            preferences.remove(KEY_UPDATED_AT)
+            preferences[KEY_IDS] = encodeIds(listOf(id))
+            preferences[KEY_ACTIVE_ID] = id
+            preferences[recordBlobKey(id)] = encrypted
+            preferences[KEY_SELECTED_TAG]?.let { selected ->
+                preferences[recordSelectedKey(id)] = selected
+            }
+            preferences.storeTraffic(id, preferences.legacyTraffic())
+            preferences[KEY_NEXT_REFRESH_AT]?.let { next ->
+                preferences[recordNextRefreshKey(id)] = next
+            }
+            preferences[KEY_REFRESH_FAILURES]?.let { failures ->
+                preferences[recordFailuresKey(id)] = failures
+            }
+            preferences.removeLegacyKeys()
         }
     }
 
-    private fun Preferences.toState(storeError: Boolean): SubscriptionState {
-        val selectedTag = this[KEY_SELECTED_TAG]
-        val stored = this[KEY_SNAPSHOT]
-        if (stored == null) return legacyState(storeError, selectedTag)
-        val snapshot = try {
-            decryptSnapshot(stored)
-        } catch (error: SecretCipherException) {
-            Log.w(TAG, "stored subscription cannot be decrypted, using empty state")
-            return SubscriptionState(selectedTag = selectedTag, storageError = true)
-        } catch (error: IllegalArgumentException) {
-            // Base64 decoding rejected the stored blob.
-            Log.w(TAG, "stored subscription is malformed, using empty state")
-            return SubscriptionState(selectedTag = selectedTag, storageError = true)
+    private fun Preferences.toSubscriptionsState(storeError: Boolean): SubscriptionsState {
+        val rawIds = this[KEY_IDS] ?: return legacySubscriptionsState(storeError)
+        val ids = parseIds(rawIds)
+        var error = storeError
+        val records = ids.mapNotNull { id ->
+            val stored = this[recordBlobKey(id)]
+            if (stored == null) {
+                error = true
+                return@mapNotNull null
+            }
+            val snapshot = try {
+                decryptRecordSnapshot(id, stored)
+            } catch (failure: SecretCipherException) {
+                Log.w(TAG, "stored subscription cannot be decrypted, skipping it")
+                error = true
+                return@mapNotNull null
+            } catch (failure: IllegalArgumentException) {
+                // Base64 decoding rejected the stored blob.
+                Log.w(TAG, "stored subscription is malformed, skipping it")
+                error = true
+                return@mapNotNull null
+            }
+            val loaded = parseCached(snapshot.raw)
+            SubscriptionRecord(
+                id = id,
+                url = snapshot.url,
+                loaded = loaded,
+                updatedAt = snapshot.updatedAt,
+                selectedTag = this[recordSelectedKey(id)],
+                traffic = storedTraffic(id) ?: loaded?.meta?.userinfo?.toTraffic(),
+                nextRefreshAtMillis = this[recordNextRefreshKey(id)],
+                refreshFailures = this[recordFailuresKey(id)] ?: 0,
+            )
         }
-        val loaded = parseCached(snapshot.raw)
-        return SubscriptionState(
-            url = snapshot.url,
-            loaded = loaded,
-            updatedAt = snapshot.updatedAt,
-            selectedTag = selectedTag,
-            storageError = storeError,
-            traffic = storedTraffic() ?: loaded?.meta?.userinfo?.toTraffic(),
-            nextRefreshAtMillis = this[KEY_NEXT_REFRESH_AT],
-            refreshFailures = this[KEY_REFRESH_FAILURES] ?: 0,
+        return SubscriptionsState(
+            records = records,
+            activeId = this[KEY_ACTIVE_ID],
+            storageError = error,
         )
     }
 
     /**
-     * Readable plaintext left by a failed migration: shown in memory with the
-     * error flag, never re-written as plaintext.
+     * Readable legacy cache left by a failed migration (or not migrated yet):
+     * shown in memory as one record with the error flag, never re-written as
+     * plaintext.
      */
-    private fun Preferences.legacyState(
-        storeError: Boolean,
-        selectedTag: String?,
-    ): SubscriptionState {
-        val url = this[KEY_URL]
-        val raw = this[KEY_RESULT]
-        val updatedAt = this[KEY_UPDATED_AT]
-        if (url == null && raw == null && updatedAt == null) {
-            return SubscriptionState(selectedTag = selectedTag, storageError = storeError)
+    private fun Preferences.legacySubscriptionsState(storeError: Boolean): SubscriptionsState {
+        val selectedTag = this[KEY_SELECTED_TAG]
+        val stored = this[KEY_SNAPSHOT]
+        val snapshot = if (stored != null) {
+            try {
+                decryptSnapshot(stored)
+            } catch (failure: SecretCipherException) {
+                Log.w(TAG, "stored subscription cannot be decrypted")
+                return SubscriptionsState(storageError = true)
+            } catch (failure: IllegalArgumentException) {
+                Log.w(TAG, "stored subscription is malformed")
+                return SubscriptionsState(storageError = true)
+            }
+        } else {
+            Snapshot(
+                url = this[KEY_URL],
+                raw = this[KEY_RESULT],
+                updatedAt = this[KEY_UPDATED_AT],
+            )
         }
-        return SubscriptionState(
-            url = url,
-            loaded = parseCached(raw),
-            updatedAt = updatedAt,
+        if (snapshot.isEmpty) {
+            return SubscriptionsState(storageError = storeError)
+        }
+        val loaded = parseCached(snapshot.raw)
+        val record = SubscriptionRecord(
+            id = LEGACY_ID,
+            url = snapshot.url,
+            loaded = loaded,
+            updatedAt = snapshot.updatedAt,
             selectedTag = selectedTag,
-            storageError = storeError,
-            traffic = storedTraffic(),
+            traffic = legacyTraffic() ?: loaded?.meta?.userinfo?.toTraffic(),
             nextRefreshAtMillis = this[KEY_NEXT_REFRESH_AT],
             refreshFailures = this[KEY_REFRESH_FAILURES] ?: 0,
         )
+        return SubscriptionsState(
+            records = listOf(record),
+            activeId = LEGACY_ID,
+            storageError = storeError,
+        )
     }
 
-    /** Allowance persisted next to the snapshot; `null` when nothing is stored. */
-    private fun Preferences.storedTraffic(): SubscriptionTraffic? {
+    /** Allowance of one record; `null` when nothing is stored. */
+    private fun Preferences.storedTraffic(id: String): SubscriptionTraffic? {
+        val total = this[recordTrafficTotalKey(id)]
+        val used = this[recordTrafficUsedKey(id)]
+        val expire = this[recordTrafficExpireKey(id)]
+        val updatedAt = this[recordTrafficUpdatedAtKey(id)]
+        if (total == null && used == null && expire == null && updatedAt == null) return null
+        return SubscriptionTraffic(
+            totalBytes = total,
+            usedBytes = used,
+            expireEpochSeconds = expire,
+            updatedAtMillis = updatedAt,
+        )
+    }
+
+    /** Allowance of the legacy single subscription. */
+    private fun Preferences.legacyTraffic(): SubscriptionTraffic? {
         val total = this[KEY_TRAFFIC_TOTAL]
         val used = this[KEY_TRAFFIC_USED]
         val expire = this[KEY_TRAFFIC_EXPIRE]
@@ -339,12 +541,12 @@ class SubscriptionRepository internal constructor(
         )
     }
 
-    /** Writes the allowance, removing stale fields of a previous provider. */
-    private fun MutablePreferences.storeTraffic(traffic: SubscriptionTraffic?) {
-        storeOrRemove(KEY_TRAFFIC_TOTAL, traffic?.totalBytes)
-        storeOrRemove(KEY_TRAFFIC_USED, traffic?.usedBytes)
-        storeOrRemove(KEY_TRAFFIC_EXPIRE, traffic?.expireEpochSeconds)
-        storeOrRemove(KEY_TRAFFIC_UPDATED_AT, traffic?.updatedAtMillis)
+    /** Writes the allowance of one record, removing stale fields. */
+    private fun MutablePreferences.storeTraffic(id: String, traffic: SubscriptionTraffic?) {
+        storeOrRemove(recordTrafficTotalKey(id), traffic?.totalBytes)
+        storeOrRemove(recordTrafficUsedKey(id), traffic?.usedBytes)
+        storeOrRemove(recordTrafficExpireKey(id), traffic?.expireEpochSeconds)
+        storeOrRemove(recordTrafficUpdatedAtKey(id), traffic?.updatedAtMillis)
     }
 
     private fun MutablePreferences.storeOrRemove(
@@ -352,6 +554,45 @@ class SubscriptionRepository internal constructor(
         value: Long?,
     ) {
         if (value == null) remove(key) else this[key] = value
+    }
+
+    /** URL of one record, or `null` when it is missing/unreadable. */
+    private fun Preferences.readRecordUrl(id: String): String? {
+        val stored = this[recordBlobKey(id)] ?: return null
+        return try {
+            decryptRecordSnapshot(id, stored).url
+        } catch (failure: SecretCipherException) {
+            null
+        } catch (failure: IllegalArgumentException) {
+            null
+        }
+    }
+
+    /** Removes every key of one record (blob, selection, schedule, allowance). */
+    private fun MutablePreferences.removeRecordKeys(id: String) {
+        remove(recordBlobKey(id))
+        remove(recordSelectedKey(id))
+        remove(recordNextRefreshKey(id))
+        remove(recordFailuresKey(id))
+        remove(recordTrafficTotalKey(id))
+        remove(recordTrafficUsedKey(id))
+        remove(recordTrafficExpireKey(id))
+        remove(recordTrafficUpdatedAtKey(id))
+    }
+
+    /** Removes the single-subscription keys of older versions. */
+    private fun MutablePreferences.removeLegacyKeys() {
+        remove(KEY_SNAPSHOT)
+        remove(KEY_URL)
+        remove(KEY_RESULT)
+        remove(KEY_UPDATED_AT)
+        remove(KEY_SELECTED_TAG)
+        remove(KEY_TRAFFIC_TOTAL)
+        remove(KEY_TRAFFIC_USED)
+        remove(KEY_TRAFFIC_EXPIRE)
+        remove(KEY_TRAFFIC_UPDATED_AT)
+        remove(KEY_NEXT_REFRESH_AT)
+        remove(KEY_REFRESH_FAILURES)
     }
 
     private fun parseCached(raw: String?): LoadedSubscription? {
@@ -365,15 +606,43 @@ class SubscriptionRepository internal constructor(
         }
     }
 
-    /** Serializes and encrypts one snapshot; the plaintext never reaches disk. */
-    private fun encryptSnapshot(snapshot: Snapshot): String {
+    /** Newline-joined record ids; UUIDs never contain a newline. */
+    private fun encodeIds(ids: List<String>): String = ids.joinToString("\n")
+
+    private fun parseIds(raw: String?): List<String> =
+        raw?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
+
+    /**
+     * Serializes and encrypts one record snapshot; the plaintext never reaches
+     * disk and the ciphertext is bound to [id] through the cipher purpose.
+     */
+    private fun encryptRecordSnapshot(id: String, snapshot: Snapshot): String {
         val json = JSONObject()
         json.put(FIELD_VERSION, SNAPSHOT_VERSION)
         snapshot.url?.let { json.put(FIELD_URL, it) }
         snapshot.raw?.let { json.put(FIELD_RAW, it) }
         snapshot.updatedAt?.let { json.put(FIELD_UPDATED_AT, it) }
-        val ciphertext = cipher.encrypt(json.toString(), PURPOSE_SUBSCRIPTION)
+        val ciphertext = cipher.encrypt(json.toString(), recordPurpose(id))
         return ENC_PREFIX + PURPOSE_SUBSCRIPTION + ":" + Base64.encode(ciphertext)
+    }
+
+    private fun decryptRecordSnapshot(id: String, stored: String): Snapshot {
+        if (!stored.startsWith(ENC_PREFIX)) {
+            throw SecretCipherException("subscription cache is not encrypted")
+        }
+        val body = stored.removePrefix(ENC_PREFIX)
+        val separator = body.indexOf(':')
+        if (separator < 0) {
+            throw SecretCipherException("subscription cache marker is malformed")
+        }
+        if (body.substring(0, separator) != PURPOSE_SUBSCRIPTION) {
+            throw SecretCipherException("subscription cache purpose mismatch")
+        }
+        val plain = cipher.decrypt(
+            Base64.decode(body.substring(separator + 1)),
+            recordPurpose(id),
+        )
+        return parseSnapshot(plain)
     }
 
     private fun decryptSnapshot(stored: String): Snapshot {
@@ -438,11 +707,29 @@ class SubscriptionRepository internal constructor(
         const val ENC_PREFIX = "enc.v1:"
         const val PURPOSE_SUBSCRIPTION = "subscription"
 
+        /** In-memory id of the unmigrated legacy record; never persisted. */
+        const val LEGACY_ID = "legacy"
+
         const val SNAPSHOT_VERSION = 1
         const val FIELD_VERSION = "version"
         const val FIELD_URL = "url"
         const val FIELD_RAW = "raw"
         const val FIELD_UPDATED_AT = "updated_at"
+
+        /** Cipher purpose of a record: the plain purpose bound to its id (AAD). */
+        fun recordPurpose(id: String): String = "$PURPOSE_SUBSCRIPTION:$id"
+
+        val KEY_IDS = stringPreferencesKey("subs.v2.ids")
+        val KEY_ACTIVE_ID = stringPreferencesKey("subs.v2.active_id")
+
+        fun recordBlobKey(id: String) = stringPreferencesKey("subs.v2.rec.$id.blob")
+        fun recordSelectedKey(id: String) = stringPreferencesKey("subs.v2.rec.$id.selected_tag")
+        fun recordNextRefreshKey(id: String) = longPreferencesKey("subs.v2.rec.$id.next_refresh_at")
+        fun recordFailuresKey(id: String) = intPreferencesKey("subs.v2.rec.$id.failures")
+        fun recordTrafficTotalKey(id: String) = longPreferencesKey("subs.v2.rec.$id.traffic_total")
+        fun recordTrafficUsedKey(id: String) = longPreferencesKey("subs.v2.rec.$id.traffic_used")
+        fun recordTrafficExpireKey(id: String) = longPreferencesKey("subs.v2.rec.$id.traffic_expire")
+        fun recordTrafficUpdatedAtKey(id: String) = longPreferencesKey("subs.v2.rec.$id.traffic_updated_at")
 
         val KEY_SNAPSHOT = stringPreferencesKey("snapshot")
         val KEY_URL = stringPreferencesKey("url")

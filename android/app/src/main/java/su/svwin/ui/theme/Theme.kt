@@ -118,26 +118,32 @@ data class SvStatusColors(
 )
 
 internal val LightStatusColors = SvStatusColors(
-    success = Color(0xFF116B3D),
-    successContainer = Color(0xFFC6F0D8),
-    onSuccessContainer = Color(0xFF00210F),
+    success = Color(0xFF0A6B42),
+    successContainer = Color(0xFFC6F7DC),
+    onSuccessContainer = Color(0xFF002114),
     warning = Color(0xFF8A5300),
-    warningContainer = Color(0xFFFFE0B2),
+    warningContainer = Color(0xFFFFE2B8),
     onWarningContainer = Color(0xFF2B1700),
-    neutral = Color(0xFF5F5E6B),
+    neutral = Color(0xFF556178),
 )
 
 internal val DarkStatusColors = SvStatusColors(
-    success = Color(0xFF7FDCA4),
-    successContainer = Color(0xFF0D3B23),
-    onSuccessContainer = Color(0xFFC6F0D8),
-    warning = Color(0xFFFFC06A),
+    success = Color(0xFF7AF2BD),
+    successContainer = Color(0xFF0B3A2A),
+    onSuccessContainer = Color(0xFFC9FFE2),
+    warning = Color(0xFFFFC46B),
     warningContainer = Color(0xFF4A2E00),
     onWarningContainer = Color(0xFFFFE0B2),
-    neutral = Color(0xFFC7C5D0),
+    neutral = Color(0xFFA9BADB),
 )
 
 val LocalSvStatusColors = staticCompositionLocalOf { LightStatusColors }
+
+/** Aurora Glass accents: provided by [SvWinTheme], usable in every screen. */
+val LocalSvBrand = staticCompositionLocalOf { LightBrandColors }
+
+/** Semantic Aurora Glass tokens: provided by [SvWinTheme]. */
+val LocalSvAurora = staticCompositionLocalOf { LightAuroraColors }
 
 @Composable
 fun SvWinTheme(
@@ -162,8 +168,20 @@ fun SvWinTheme(
         darkTheme -> DarkColorScheme
         else -> LightColorScheme
     }
+    val brand = when {
+        amoled -> AmoledBrandColors
+        darkTheme -> DarkBrandColors
+        else -> LightBrandColors
+    }
+    val aurora = when {
+        amoled -> AmoledAuroraColors
+        darkTheme -> DarkAuroraColors
+        else -> LightAuroraColors
+    }
     CompositionLocalProvider(
         LocalSvStatusColors provides if (darkTheme) DarkStatusColors else LightStatusColors,
+        LocalSvBrand provides brand,
+        LocalSvAurora provides aurora,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

@@ -25,7 +25,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 /**
- * SEC-HWID-20: the HWID values are persisted only as AAD-bound ciphertext,
+ * : the HWID values are persisted only as AAD-bound ciphertext,
  * legacy plaintext and pre-AAD ciphertext are migrated in place, and a broken
  * cipher or settings file never crashes or leaks plaintext.
  */
@@ -67,7 +67,7 @@ class SettingsRepositoryHwidTest {
 
     @Test
     fun preAadCiphertextIsMigratedToAadBoundFormat() = runTest {
-        // First T40 revision: enc.v1:<base64> with no purpose in the marker.
+        // First  revision: enc.v1:<base64> with no purpose in the marker.
         val legacy = PREFIX + Base64.encode("fake:legacy-hwid".toByteArray())
         val store = FakeDataStore(preferencesOf(KEY_HWID_VALUE to legacy))
         val repository = SettingsRepository(store, cipher)

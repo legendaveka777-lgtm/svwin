@@ -32,6 +32,7 @@ class AppSettingsTest {
         assertEquals(true, settings.autoModeConsiderSpeed)
         assertEquals(ServerWhitelist.DEFAULT_MARKER, settings.whitelistMarker)
         assertEquals(true, settings.whitelistLastResort)
+        assertEquals(true, settings.whitelistOnMobile)
     }
 
     @Test

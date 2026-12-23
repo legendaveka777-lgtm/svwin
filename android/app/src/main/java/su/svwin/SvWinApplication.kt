@@ -18,6 +18,7 @@ import su.svwin.data.AppSettings
 import su.svwin.data.SettingsRepository
 import su.svwin.data.SubscriptionRepository
 import su.svwin.data.SubscriptionState
+import su.svwin.data.SubscriptionsState
 import su.svwin.ui.connect.AutoServerSelector
 import su.svwin.ui.connect.BanditStateStore
 import su.svwin.ui.connect.NativeAutoBandit
@@ -65,8 +66,20 @@ class SvWinApplication : Application() {
     val settings: StateFlow<AppSettings> by lazy {
         settingsRepository.settings.stateIn(scope, SharingStarted.Eagerly, AppSettings())
     }
+
+    /**
+     * Every saved subscription with its own selection and schedule. Screens
+     * that manage several subscriptions read this; [subscription] stays the
+     * active-subscription projection for the single-state consumers.
+     */
+    val subscriptions: StateFlow<SubscriptionsState> by lazy {
+        subscriptionRepository.subscriptions
+            .stateIn(scope, SharingStarted.Eagerly, SubscriptionsState())
+    }
     val subscription: StateFlow<SubscriptionState> by lazy {
-        subscriptionRepository.state.stateIn(scope, SharingStarted.Eagerly, SubscriptionState())
+        subscriptions
+            .map { it.subscription }
+            .stateIn(scope, SharingStarted.Eagerly, SubscriptionState())
     }
 
     override fun onCreate() {

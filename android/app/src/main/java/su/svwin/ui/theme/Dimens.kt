@@ -59,3 +59,25 @@ object SvSize {
     val statusDot = 10.dp
     val badgeDot = 8.dp
 }
+
+/**
+ * Layout sizes of the shared Aurora Glass components. [SvSize] keeps the
+ * older icon vocabulary; new code uses these names.
+ *
+ * [bottomBarClearance] is the space a screen-owned bottom area must leave
+ * for the navigation bar (80 dp NavigationBar + one gutter) so its last
+ * row is never hidden under it.
+ */
+object SvSizes {
+    /** Minimum accessible touch target. */
+    val touchMin = 48.dp
+
+    /** Height of a primary/secondary action button. */
+    val buttonHeight = 56.dp
+
+    /** Horizontal screen margin. */
+    val screenPadding = 16.dp
+
+    /** Clearance for content that scrolls under the navigation bar. */
+    val bottomBarClearance = 96.dp
+}

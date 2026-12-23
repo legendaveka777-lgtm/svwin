@@ -107,13 +107,18 @@ impl SpeedCancelToken {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpeedMeasurement {
     /// Download throughput in megabits per second (10^6 bit/s), computed
-    /// from the body bytes received over [`elapsed`](Self::elapsed).
+    /// from the body bytes received over [`body_elapsed`](Self::body_elapsed).
     pub mbps: f64,
     /// Body bytes downloaded (headers excluded).
     pub bytes: u64,
     /// Whole-probe time: opening the proxied stream through the last body
     /// byte.
     pub elapsed: Duration,
+    /// Time spent receiving the body: from the end of the headers to the
+    /// last body byte. This is what [`mbps`](Self::mbps) divides by; the
+    /// connect, TLS/REALITY handshake and request write are excluded, so a
+    /// small body on a high-RTT server is not reported as a slow link.
+    pub body_elapsed: Duration,
 }
 
 /// Everything that can go wrong while measuring throughput.
@@ -296,7 +301,12 @@ async fn probe_download(
 
     let mut reader = BufReader::with_capacity(16 * 1024, stream);
     let headers = read_headers(&mut reader).await?;
+    // The rate is a property of the body transfer, not of the handshake:
+    // timing the whole probe made a 256-KiB sample on a 200-ms path read
+    // 5-10x slower than the link () because connect and TLS dominated.
+    let body_started = std::time::Instant::now();
     let body_bytes = read_body(&mut reader, headers, bytes as u64).await?;
+    let body_elapsed = body_started.elapsed();
     let elapsed = started.elapsed();
     if body_bytes == 0 {
         return Err(SpeedError::UnexpectedResponse(
@@ -304,9 +314,10 @@ async fn probe_download(
         ));
     }
     Ok(SpeedMeasurement {
-        mbps: mbps_from(body_bytes, elapsed),
+        mbps: mbps_from(body_bytes, body_elapsed),
         bytes: body_bytes,
         elapsed,
+        body_elapsed,
     })
 }
 
@@ -581,6 +592,8 @@ mod tests {
     struct FakeOutbound {
         reply: Reply,
         connect_error: Option<String>,
+        /// Time spent before the proxied stream is returned (handshake).
+        connect_delay: Duration,
         active: Arc<AtomicUsize>,
         peak: Arc<AtomicUsize>,
         connects: Arc<AtomicUsize>,
@@ -592,6 +605,7 @@ mod tests {
             Self {
                 reply,
                 connect_error: None,
+                connect_delay: Duration::ZERO,
                 active: Arc::new(AtomicUsize::new(0)),
                 peak: Arc::new(AtomicUsize::new(0)),
                 connects: Arc::new(AtomicUsize::new(0)),
@@ -621,8 +635,12 @@ mod tests {
             let connects = Arc::clone(&self.connects);
             let seen_path = Arc::clone(&self.seen_path);
             let connect_error = self.connect_error.clone();
+            let connect_delay = self.connect_delay;
             Box::pin(async move {
                 connects.fetch_add(1, Ordering::Relaxed);
+                if !connect_delay.is_zero() {
+                    tokio::time::sleep(connect_delay).await;
+                }
                 if let Some(message) = connect_error {
                     return Err(OutboundError::Unsupported(message));
                 }
@@ -733,6 +751,11 @@ mod tests {
             "elapsed {:?} must include the gap",
             measured.elapsed
         );
+        assert!(
+            measured.body_elapsed >= gap,
+            "body {:?} must include the gap",
+            measured.body_elapsed
+        );
         let expected = mbps_from(bytes as u64, gap);
         assert!(
             measured.mbps > expected * 0.5 && measured.mbps < expected * 2.0,
@@ -748,6 +771,41 @@ mod tests {
         assert!(
             path.starts_with(&format!("GET {SPEED_PATH_PREFIX}{bytes} ")),
             "path: {path}"
+        );
+    }
+
+    #[tokio::test]
+    async fn speed_probe_excludes_the_connect_time_from_the_rate() {
+        // 64 KiB in two halves, 100 ms apart, behind a 300 ms handshake.
+        let bytes = 64 * 1024;
+        let gap = Duration::from_millis(100);
+        let connect = Duration::from_millis(300);
+        let mut outbound = FakeOutbound::new(body_reply(bytes, gap));
+        outbound.connect_delay = connect;
+
+        let measured = speed_probe_full(&outbound, bytes, TIMEOUT)
+            .await
+            .expect("local download succeeds");
+
+        // The whole probe really paid the handshake...
+        assert!(
+            measured.elapsed >= connect + gap,
+            "elapsed {:?} must include connect {connect:?} and gap {gap:?}",
+            measured.elapsed
+        );
+        // ...but the reported rate is the body rate, not bytes over the
+        // whole probe (which would be several times lower here).
+        let body_rate = mbps_from(bytes as u64, gap);
+        assert!(
+            measured.mbps > body_rate * 0.5 && measured.mbps < body_rate * 2.0,
+            "mbps {} vs body expected ~{body_rate}",
+            measured.mbps
+        );
+        let whole_rate = mbps_from(bytes as u64, measured.elapsed);
+        assert!(
+            measured.mbps > whole_rate * 1.5,
+            "mbps {} must beat the handshake-diluted {whole_rate}",
+            measured.mbps
         );
     }
 

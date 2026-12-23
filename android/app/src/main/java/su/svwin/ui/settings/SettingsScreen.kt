@@ -2,6 +2,12 @@ package su.svwin.ui.settings
 
 import android.os.Build
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -34,7 +41,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,6 +55,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -83,13 +90,25 @@ import su.svwin.data.RoutingMode
 import su.svwin.data.ServerOrder
 import su.svwin.data.ThemeMode
 import su.svwin.ui.AppLocale
-import su.svwin.ui.findActivity
+import su.svwin.ui.components.SvCard
 import su.svwin.ui.components.SvErrorBanner
 import su.svwin.ui.components.SvInfoRow
-import su.svwin.ui.components.SvSectionHeader
+import su.svwin.ui.components.SvPill
+import su.svwin.ui.components.SvPressableScale
+import su.svwin.ui.components.SvSectionTitle
+import su.svwin.ui.findActivity
+import su.svwin.ui.motion.rememberSvHaptics
 import su.svwin.ui.theme.SvRadius
 
-/** G-01: only settings that actually change app behaviour are shown. */
+/**
+ * G-01: only settings that actually change app behaviour are shown.
+ *
+ * S9 groups them by what the user is trying to do: Connection (auto mode,
+ * whitelist, probing), Network (IPv6, MTU, DNS, routing), Appearance,
+ * Advanced (mux, keepalive, timeouts, HWID) and Diagnostics. Every setting
+ * and its setter from the previous layout is preserved; only the order,
+ * grouping and wording changed.
+ */
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
@@ -113,6 +132,7 @@ fun SettingsScreen(
     // field; a fresh screen (or a mode switch) is not an error (UX audit U10).
     var hwidTouched by remember { mutableStateOf(false) }
     var confirmHwidReset by rememberSaveable { mutableStateOf(false) }
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
 
     if (confirmHwidReset) {
         AlertDialog(
@@ -193,7 +213,90 @@ fun SettingsScreen(
                 }
             }
 
-            item { SvSectionHeader(R.string.settings_section_network) }
+            // ---------------------------------------------------------------
+            // Connection: auto mode, whitelist, probing and reconnects.
+            // ---------------------------------------------------------------
+            item { SvSectionTitle(stringResource(R.string.settings_ui_section_connection)) }
+            item {
+                SettingsCard {
+                    SwitchRow(
+                        title = stringResource(R.string.settings_ui_auto_mode_full),
+                        summary = stringResource(R.string.settings_ui_auto_mode_full_summary),
+                        checked = settings.autoModeFull,
+                        onCheckedChange = viewModel::setAutoModeFull,
+                    )
+                    if (settings.autoModeFull && serverCount > AUTO_MODE_MANY_SERVERS) {
+                        HintText(
+                            stringResource(
+                                R.string.settings_ui_auto_mode_full_many,
+                                serverCount,
+                            ),
+                        )
+                    }
+                    if (settings.autoModeFull) {
+                        HintText(stringResource(R.string.settings_ui_auto_mode_rating))
+                        SwitchRow(
+                            title = stringResource(R.string.settings_ui_auto_mode_consider_speed),
+                            summary = stringResource(
+                                R.string.settings_ui_auto_mode_consider_speed_summary,
+                            ),
+                            checked = settings.autoModeConsiderSpeed,
+                            onCheckedChange = viewModel::setAutoModeConsiderSpeed,
+                        )
+                    }
+                    WhitelistGroup(
+                        storedMarker = settings.whitelistMarker,
+                        onMarkerCommit = viewModel::setWhitelistMarker,
+                        lastResort = settings.whitelistLastResort,
+                        onLastResortChange = viewModel::setWhitelistLastResort,
+                        mobileChecked = settings.whitelistOnMobile,
+                        onMobileChange = viewModel::setWhitelistOnMobile,
+                    )
+                    ChoiceChips(
+                        labelRes = R.string.settings_server_order,
+                        options = listOf(
+                            R.string.settings_server_order_list to
+                                (settings.serverOrder == ServerOrder.LIST),
+                            R.string.settings_server_order_ping to
+                                (settings.serverOrder == ServerOrder.PING),
+                        ),
+                        onSelect = { index ->
+                            viewModel.setServerOrder(
+                                if (index == 0) ServerOrder.LIST else ServerOrder.PING,
+                            )
+                        },
+                    )
+                    HintText(stringResource(R.string.settings_ui_server_order_hint))
+                    SliderRow(
+                        title = stringResource(R.string.settings_max_attempts),
+                        summary = stringResource(R.string.settings_max_attempts_summary),
+                        value = settings.maxAttempts.toFloat(),
+                        valueRange = AppSettings.MAX_ATTEMPTS_MIN.toFloat()..
+                            AppSettings.MAX_ATTEMPTS_MAX.toFloat(),
+                        steps = MAX_ATTEMPTS_STEPS,
+                        valueText = { it.roundToInt().toString() },
+                        onValueChangeFinished = { viewModel.setMaxAttempts(it.roundToInt()) },
+                    )
+                    SwitchRow(
+                        title = stringResource(R.string.settings_health_check),
+                        summary = stringResource(R.string.settings_health_check_summary),
+                        checked = settings.healthCheck,
+                        onCheckedChange = viewModel::setHealthCheck,
+                    )
+                    SwitchRow(
+                        title = stringResource(R.string.settings_watchdog),
+                        summary = stringResource(R.string.settings_watchdog_summary),
+                        checked = settings.watchdog,
+                        onCheckedChange = viewModel::setWatchdog,
+                        divider = false,
+                    )
+                }
+            }
+
+            // ---------------------------------------------------------------
+            // Network: IPv6, MTU, DNS, routing and LAN bypass.
+            // ---------------------------------------------------------------
+            item { SvSectionTitle(stringResource(R.string.settings_ui_section_network)) }
             item {
                 SettingsCard {
                     SvInfoRow(
@@ -294,6 +397,7 @@ fun SettingsScreen(
                             )
                         },
                     )
+                    HintText(stringResource(R.string.settings_ui_dns_strategy_hint))
                     ChoiceChips(
                         labelRes = R.string.settings_routing_mode,
                         options = listOf(
@@ -313,6 +417,7 @@ fun SettingsScreen(
                             )
                         },
                     )
+                    HintText(stringResource(R.string.settings_ui_routing_hint))
                     if (settings.routingMode != RoutingMode.ALL) {
                         ActionRow(
                             titleRes = R.string.settings_per_app,
@@ -338,125 +443,10 @@ fun SettingsScreen(
                 }
             }
 
-            item { SvSectionHeader(R.string.settings_section_connection) }
-            item {
-                SettingsCard {
-                    SwitchRow(
-                        title = stringResource(R.string.settings_auto_mode_full),
-                        summary = stringResource(R.string.settings_auto_mode_full_summary),
-                        checked = settings.autoModeFull,
-                        onCheckedChange = viewModel::setAutoModeFull,
-                    )
-                    if (settings.autoModeFull && serverCount > AUTO_MODE_MANY_SERVERS) {
-                        HintText(
-                            stringResource(
-                                R.string.settings_auto_mode_full_many_summary,
-                                serverCount,
-                            ),
-                        )
-                    }
-                    if (settings.autoModeFull) {
-                        SwitchRow(
-                            title = stringResource(R.string.settings_auto_mode_consider_speed),
-                            summary = stringResource(
-                                R.string.settings_auto_mode_consider_speed_summary,
-                            ),
-                            checked = settings.autoModeConsiderSpeed,
-                            onCheckedChange = viewModel::setAutoModeConsiderSpeed,
-                        )
-                    }
-                    WhitelistMarkerField(
-                        stored = settings.whitelistMarker,
-                        onCommit = viewModel::setWhitelistMarker,
-                    )
-                    SwitchRow(
-                        title = stringResource(R.string.settings_whitelist_last_resort),
-                        summary = stringResource(R.string.settings_whitelist_last_resort_summary),
-                        checked = settings.whitelistLastResort,
-                        onCheckedChange = viewModel::setWhitelistLastResort,
-                    )
-                    SwitchRow(
-                        title = stringResource(R.string.settings_health_check),
-                        summary = stringResource(R.string.settings_health_check_summary),
-                        checked = settings.healthCheck,
-                        onCheckedChange = viewModel::setHealthCheck,
-                    )
-                    SwitchRow(
-                        title = stringResource(R.string.settings_watchdog),
-                        summary = stringResource(R.string.settings_watchdog_summary),
-                        checked = settings.watchdog,
-                        onCheckedChange = viewModel::setWatchdog,
-                    )
-                    val secondsUnit = stringResource(R.string.settings_unit_seconds)
-                    SliderRow(
-                        title = stringResource(R.string.settings_check_timeout),
-                        summary = stringResource(R.string.settings_check_timeout_summary),
-                        value = settings.checkTimeoutSeconds.toFloat(),
-                        valueRange = AppSettings.CHECK_TIMEOUT_MIN.toFloat()..
-                            AppSettings.CHECK_TIMEOUT_MAX.toFloat(),
-                        steps = CHECK_TIMEOUT_STEPS,
-                        valueText = { "$it $secondsUnit" },
-                        onValueChangeFinished = { viewModel.setCheckTimeout(it.roundToInt()) },
-                    )
-                    SliderRow(
-                        title = stringResource(R.string.settings_keepalive),
-                        summary = stringResource(R.string.settings_keepalive_summary),
-                        value = settings.keepaliveSeconds.toFloat(),
-                        valueRange = AppSettings.KEEPALIVE_MIN.toFloat()..
-                            AppSettings.KEEPALIVE_MAX.toFloat(),
-                        steps = KEEPALIVE_STEPS,
-                        valueText = { "${it.roundToInt()} $secondsUnit" },
-                        onValueChangeFinished = { viewModel.setKeepalive(it.roundToInt()) },
-                    )
-                    SwitchRow(
-                        title = stringResource(R.string.settings_mux),
-                        summary = stringResource(R.string.settings_mux_summary),
-                        checked = settings.muxEnabled,
-                        onCheckedChange = viewModel::setMuxEnabled,
-                    )
-                    if (settings.muxEnabled) {
-                        SliderRow(
-                            title = stringResource(R.string.settings_mux_concurrency),
-                            summary = stringResource(R.string.settings_mux_concurrency_summary),
-                            value = settings.muxConcurrency.toFloat(),
-                            valueRange = AppSettings.MUX_CONCURRENCY_MIN.toFloat()..
-                                AppSettings.MUX_CONCURRENCY_MAX.toFloat(),
-                            steps = MUX_CONCURRENCY_STEPS,
-                            valueText = { it.roundToInt().toString() },
-                            onValueChangeFinished = {
-                                viewModel.setMuxConcurrency(it.roundToInt())
-                            },
-                        )
-                    }
-                    ChoiceChips(
-                        labelRes = R.string.settings_server_order,
-                        options = listOf(
-                            R.string.settings_server_order_list to
-                                (settings.serverOrder == ServerOrder.LIST),
-                            R.string.settings_server_order_ping to
-                                (settings.serverOrder == ServerOrder.PING),
-                        ),
-                        onSelect = { index ->
-                            viewModel.setServerOrder(
-                                if (index == 0) ServerOrder.LIST else ServerOrder.PING,
-                            )
-                        },
-                    )
-                    SliderRow(
-                        title = stringResource(R.string.settings_max_attempts),
-                        summary = stringResource(R.string.settings_max_attempts_summary),
-                        value = settings.maxAttempts.toFloat(),
-                        valueRange = AppSettings.MAX_ATTEMPTS_MIN.toFloat()..
-                            AppSettings.MAX_ATTEMPTS_MAX.toFloat(),
-                        steps = MAX_ATTEMPTS_STEPS,
-                        valueText = { it.roundToInt().toString() },
-                        onValueChangeFinished = { viewModel.setMaxAttempts(it.roundToInt()) },
-                        divider = false,
-                    )
-                }
-            }
-
-            item { SvSectionHeader(R.string.settings_section_interface) }
+            // ---------------------------------------------------------------
+            // Appearance.
+            // ---------------------------------------------------------------
+            item { SvSectionTitle(stringResource(R.string.settings_ui_section_appearance)) }
             item {
                 SettingsCard {
                     ChoiceChips(
@@ -523,9 +513,62 @@ fun SettingsScreen(
                 }
             }
 
-            item { SvSectionHeader(R.string.settings_section_identity) }
+            // ---------------------------------------------------------------
+            // Advanced: mux, keepalive, timeouts and HWID, collapsed by default
+            // so the everyday screen stays short.
+            // ---------------------------------------------------------------
             item {
-                SettingsCard {
+                CollapsibleCard(
+                    title = stringResource(R.string.settings_ui_section_advanced),
+                    summary = stringResource(R.string.settings_ui_advanced_summary),
+                    expanded = advancedExpanded,
+                    onExpandedChange = { advancedExpanded = it },
+                ) {
+                    SwitchRow(
+                        title = stringResource(R.string.settings_mux),
+                        summary = stringResource(R.string.settings_mux_summary),
+                        checked = settings.muxEnabled,
+                        onCheckedChange = viewModel::setMuxEnabled,
+                    )
+                    if (settings.muxEnabled) {
+                        SliderRow(
+                            title = stringResource(R.string.settings_mux_concurrency),
+                            summary = stringResource(R.string.settings_mux_concurrency_summary),
+                            value = settings.muxConcurrency.toFloat(),
+                            valueRange = AppSettings.MUX_CONCURRENCY_MIN.toFloat()..
+                                AppSettings.MUX_CONCURRENCY_MAX.toFloat(),
+                            steps = MUX_CONCURRENCY_STEPS,
+                            valueText = { it.roundToInt().toString() },
+                            onValueChangeFinished = {
+                                viewModel.setMuxConcurrency(it.roundToInt())
+                            },
+                        )
+                    }
+                    val secondsUnit = stringResource(R.string.settings_unit_seconds)
+                    SliderRow(
+                        title = stringResource(R.string.settings_keepalive),
+                        summary = stringResource(R.string.settings_keepalive_summary),
+                        value = settings.keepaliveSeconds.toFloat(),
+                        valueRange = AppSettings.KEEPALIVE_MIN.toFloat()..
+                            AppSettings.KEEPALIVE_MAX.toFloat(),
+                        steps = KEEPALIVE_STEPS,
+                        valueText = { "${it.roundToInt()} $secondsUnit" },
+                        onValueChangeFinished = { viewModel.setKeepalive(it.roundToInt()) },
+                    )
+                    SliderRow(
+                        title = stringResource(R.string.settings_check_timeout),
+                        summary = stringResource(R.string.settings_check_timeout_summary),
+                        value = settings.checkTimeoutSeconds.toFloat(),
+                        valueRange = AppSettings.CHECK_TIMEOUT_MIN.toFloat()..
+                            AppSettings.CHECK_TIMEOUT_MAX.toFloat(),
+                        steps = CHECK_TIMEOUT_STEPS,
+                        valueText = { "$it $secondsUnit" },
+                        onValueChangeFinished = { viewModel.setCheckTimeout(it.roundToInt()) },
+                    )
+                    SubGroupHeading(
+                        titleRes = R.string.settings_ui_hwid_title,
+                        summaryRes = R.string.settings_ui_hwid_summary,
+                    )
                     ChoiceChips(
                         labelRes = R.string.settings_hwid_mode,
                         options = listOf(
@@ -578,7 +621,10 @@ fun SettingsScreen(
                 }
             }
 
-            item { SvSectionHeader(R.string.settings_section_diagnostics) }
+            // ---------------------------------------------------------------
+            // Diagnostics.
+            // ---------------------------------------------------------------
+            item { SvSectionTitle(stringResource(R.string.settings_ui_section_diagnostics)) }
             item {
                 SettingsCard {
                     ChoiceChips(
@@ -633,65 +679,213 @@ fun SettingsScreen(
                 }
             }
 
-            item { SvSectionHeader(R.string.settings_section_about) }
-            item {
-                Surface(
-                    onClick = onOpenAbout,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(SvRadius.card),
-                    // The leading icon, title, summary and chevron are one
-                    // navigation target, not four separate announcements.
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .semantics(mergeDescendants = true) {},
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.settings_about_row),
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                            Text(
-                                text = stringResource(R.string.settings_about_row_summary),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
+            // ---------------------------------------------------------------
+            // About.
+            // ---------------------------------------------------------------
+            item { SvSectionTitle(stringResource(R.string.settings_ui_section_about)) }
+            item { AboutCard(onOpenAbout) }
         }
     }
 }
 
-/** Rounded tonal card that groups one settings section (M3 list pattern). */
+/**
+ * Whitelist subsection: the marker field and both policies grouped under one
+ * heading, with a pill naming the current policy so the group reads as one
+ * block instead of three unrelated switches.
+ */
 @Composable
-private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(SvRadius.card),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
+private fun WhitelistGroup(
+    storedMarker: String,
+    onMarkerCommit: (String) -> Unit,
+    lastResort: Boolean,
+    onLastResortChange: (Boolean) -> Unit,
+    mobileChecked: Boolean,
+    onMobileChange: (Boolean) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            content = content,
+        Text(
+            text = stringResource(R.string.settings_ui_whitelist_title),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.semantics { heading() },
+        )
+        Text(
+            text = stringResource(R.string.settings_ui_whitelist_summary),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        SvPill(
+            text = stringResource(
+                if (lastResort) {
+                    R.string.settings_ui_whitelist_state_last_resort
+                } else {
+                    R.string.settings_ui_whitelist_state_shared
+                },
+            ),
         )
     }
+    WhitelistMarkerField(stored = storedMarker, onCommit = onMarkerCommit)
+    SwitchRow(
+        title = stringResource(R.string.settings_whitelist_last_resort),
+        summary = stringResource(R.string.settings_whitelist_last_resort_summary),
+        checked = lastResort,
+        onCheckedChange = onLastResortChange,
+    )
+    SwitchRow(
+        title = stringResource(R.string.settings_ui_whitelist_mobile),
+        summary = stringResource(R.string.settings_ui_whitelist_mobile_summary),
+        checked = mobileChecked,
+        onCheckedChange = onMobileChange,
+    )
+}
+
+/** Small heading that opens a subgroup inside a card (HWID in Advanced). */
+@Composable
+private fun SubGroupHeading(@StringRes titleRes: Int, @StringRes summaryRes: Int) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, top = 8.dp, end = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = stringResource(titleRes),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.semantics { heading() },
+        )
+        Text(
+            text = stringResource(summaryRes),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * Aurora Glass card whose content is disclosed by its header. The header row
+ * is the only control; the body animates in place, so the scroll position of
+ * the screen above it never jumps to a different section.
+ */
+@Composable
+private fun CollapsibleCard(
+    title: String,
+    summary: String,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val haptics = rememberSvHaptics()
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        label = "settingsAdvancedChevron",
+    )
+    SvCard(
+        contentPadding = PaddingValues(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    onClickLabel = stringResource(
+                        if (expanded) {
+                            R.string.settings_ui_advanced_collapse
+                        } else {
+                            R.string.settings_ui_advanced_expand
+                        },
+                    ),
+                    role = Role.Button,
+                    onClick = {
+                        haptics.tap()
+                        onExpandedChange(!expanded)
+                    },
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.rotate(chevronRotation),
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                content = content,
+            )
+        }
+    }
+}
+
+/** About entry: one full-width pressable row with haptics and a chevron. */
+@Composable
+private fun AboutCard(onOpenAbout: () -> Unit) {
+    SvPressableScale(
+        onClick = onOpenAbout,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(SvRadius.card),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Info,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.settings_about_row),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                text = stringResource(R.string.settings_about_row_summary),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** Aurora Glass card that groups one settings section. */
+@Composable
+private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
+    SvCard(
+        contentPadding = PaddingValues(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        content = content,
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -701,6 +895,7 @@ private fun ChoiceChips(
     options: List<Pair<Int, Boolean>>,
     onSelect: (Int) -> Unit,
 ) {
+    val haptics = rememberSvHaptics()
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
         Text(
             text = stringResource(labelRes),
@@ -709,14 +904,19 @@ private fun ChoiceChips(
         // Wrap instead of a horizontal scroll: at fontScale 200 % the last
         // segment was cut off with no scroll affordance (UX audit U4).
         FlowRow(
-            modifier = Modifier.padding(top = 8.dp),
+            modifier = Modifier
+                .padding(top = 8.dp)
+                .selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             options.forEachIndexed { index, (optionLabelRes, selected) ->
                 FilterChip(
                     selected = selected,
-                    onClick = { onSelect(index) },
+                    onClick = {
+                        haptics.select()
+                        onSelect(index)
+                    },
                     label = { Text(stringResource(optionLabelRes)) },
                 )
             }
@@ -736,6 +936,7 @@ private fun SliderRow(
     onValueChangeFinished: (Float) -> Unit,
     divider: Boolean = true,
 ) {
+    val haptics = rememberSvHaptics()
     var draft by remember(value) { mutableFloatStateOf(value) }
     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
         Row(
@@ -764,7 +965,10 @@ private fun SliderRow(
             onValueChange = { draft = it },
             valueRange = valueRange,
             steps = steps,
-            onValueChangeFinished = { onValueChangeFinished(draft) },
+            onValueChangeFinished = {
+                haptics.select()
+                onValueChangeFinished(draft)
+            },
             // Without a name TalkBack only says a percentage: every slider
             // here must announce its setting and the value in its own unit.
             modifier = Modifier.semantics {
@@ -810,7 +1014,7 @@ private fun WhitelistMarkerField(stored: String, onCommit: (String) -> Unit) {
         supportingText = {
             Text(
                 text = stringResource(R.string.settings_whitelist_marker_hint),
-                maxLines = 2,
+                maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
             )
         },
@@ -893,7 +1097,6 @@ private fun HwidValueField(
         }
         Modifier.onFocusChanged { focusState -> tracker.onFocusChanged(focusState.isFocused) }
     }
-    val invalid = validation is Hwid.Validation.Invalid
     OutlinedTextField(
         value = value,
         onValueChange = {
@@ -970,7 +1173,7 @@ private fun Banner(
     content: androidx.compose.ui.graphics.Color,
     assertive: Boolean,
 ) {
-    Surface(
+    androidx.compose.material3.Surface(
         shape = MaterialTheme.shapes.medium,
         color = container,
         modifier = Modifier
@@ -1005,11 +1208,19 @@ private fun SwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     divider: Boolean = true,
 ) {
+    val haptics = rememberSvHaptics()
     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+                .toggleable(
+                    value = checked,
+                    role = Role.Switch,
+                    onValueChange = {
+                        haptics.select()
+                        onCheckedChange(it)
+                    },
+                )
                 .padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -1037,11 +1248,18 @@ private fun ActionRow(
     onClick: () -> Unit,
     divider: Boolean = true,
 ) {
+    val haptics = rememberSvHaptics()
     Column {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(role = Role.Button, onClick = onClick)
+                .clickable(
+                    role = Role.Button,
+                    onClick = {
+                        haptics.tap()
+                        onClick()
+                    },
+                )
                 // One focus stop: the icon and both texts are one button.
                 .semantics(mergeDescendants = true) {}
                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1065,6 +1283,7 @@ private fun ActionRow(
         if (divider) HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
     }
 }
+
 // Above one parallel probe wave the full-auto check visibly stretches.
 private const val AUTO_MODE_MANY_SERVERS = 16
 

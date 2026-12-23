@@ -83,7 +83,14 @@ object ServerWhitelist {
     data class Pools(
         val normal: List<SubscriptionOutbound>,
         val whitelist: List<SubscriptionOutbound>,
-    )
+    ) {
+        /**
+         * Every server in one pool: normal first, whitelist after. Used on
+         * cellular when the whitelist is not a last resort there
+         * ([AppSettings.whitelistOnMobile]): all servers compete together.
+         */
+        fun combined(): List<SubscriptionOutbound> = normal + whitelist
+    }
 }
 
 /** [ServerWhitelist.split] with this settings' marker and toggle. */

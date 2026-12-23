@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
@@ -25,8 +26,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,6 +71,7 @@ import su.svwin.ui.servers.ServersScreen
 import su.svwin.ui.settings.SettingsScreen
 import su.svwin.ui.settings.SettingsViewModel
 import su.svwin.ui.stats.TrafficStatsScreen
+import su.svwin.ui.theme.LocalSvBrand
 import su.svwin.vpn.VpnState
 import su.svwin.vpn.VpnStatus
 
@@ -94,50 +98,67 @@ fun SvWinApp(settingsViewModel: SettingsViewModel) {
                 // Collected here, not at the top: a VPN status change only
                 // recomposes the navigation bar, never the whole app shell.
                 val vpnStatus by VpnState.status.collectAsStateWithLifecycle()
-                NavigationBar {
-                    Destination.entries.forEach { destination ->
-                        val connected = destination == Destination.CONNECT &&
-                            vpnStatus == VpnStatus.CONNECTED
-                        val connectedLabel = stringResource(R.string.status_connected)
-                        NavigationBarItem(
-                            selected = currentRoute == destination.route,
-                            onClick = { navController.navigateToTab(destination) },
-                            icon = {
-                                Box(
-                                    modifier = Modifier.semantics {
-                                        // The badge dot is visual only: name
-                                        // the state for TalkBack.
-                                        if (connected) stateDescription = connectedLabel
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = destination.icon(),
-                                        contentDescription = null,
-                                    )
-                                    if (connected) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .offset(x = 4.dp, y = (-2).dp)
-                                                .size(8.dp)
-                                                .background(
-                                                    MaterialTheme.colorScheme.primary,
-                                                    CircleShape,
-                                                ),
+                val brand = LocalSvBrand.current
+                val scheme = MaterialTheme.colorScheme
+                Surface(
+                    color = brand.glassFill,
+                    border = BorderStroke(1.dp, brand.glassBorder),
+                ) {
+                    NavigationBar(
+                        containerColor = Color.Transparent,
+                        tonalElevation = 0.dp,
+                    ) {
+                        Destination.entries.forEach { destination ->
+                            val connected = destination == Destination.CONNECT &&
+                                vpnStatus == VpnStatus.CONNECTED
+                            val connectedLabel = stringResource(R.string.status_connected)
+                            NavigationBarItem(
+                                selected = currentRoute == destination.route,
+                                onClick = { navController.navigateToTab(destination) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = brand.auroraCyan,
+                                    selectedTextColor = scheme.onSurface,
+                                    indicatorColor = brand.auroraCyan.copy(alpha = 0.16f),
+                                    unselectedIconColor = scheme.onSurfaceVariant,
+                                    unselectedTextColor = scheme.onSurfaceVariant,
+                                ),
+                                icon = {
+                                    Box(
+                                        modifier = Modifier.semantics {
+                                            // The badge dot is visual only: name
+                                            // the state for TalkBack.
+                                            if (connected) stateDescription = connectedLabel
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = destination.icon(),
+                                            contentDescription = null,
                                         )
+                                        if (connected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .offset(x = 4.dp, y = (-2).dp)
+                                                    .size(8.dp)
+                                                    .background(
+                                                        brand.auroraLime,
+                                                        CircleShape,
+                                                    ),
+                                            )
+                                        }
                                     }
-                                }
-                            },
-                            label = {
-                                // One line at any font scale: wrapped labels
-                                // overflowed the tab at 200 % (UX audit U5).
-                                Text(
-                                    text = stringResource(destination.labelRes),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
+                                },
+                                label = {
+                                    // One line at any font scale: wrapped labels
+                                    // overflowed the tab at 200 % (UX audit U5).
+                                    Text(
+                                        text = stringResource(destination.labelRes),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -162,7 +183,9 @@ fun SvWinApp(settingsViewModel: SettingsViewModel) {
                     TrafficStatsScreen()
                 }
                 composable(Destination.SERVERS.route) {
-                    ServersScreen()
+                    ServersScreen(
+                        onOpenConnect = { navController.navigateToTab(Destination.CONNECT) },
+                    )
                 }
                 composable(Destination.SETTINGS.route) {
                     SettingsScreen(

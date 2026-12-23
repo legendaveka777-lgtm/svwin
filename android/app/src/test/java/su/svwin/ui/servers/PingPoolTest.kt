@@ -74,16 +74,19 @@ class PingPoolTest {
 
         // The TCP baseline is on screen while the real probe is still running:
         // that is the fast ping the user sees on opening the list.
-        assertEquals(
-            listOf(PingState.Ok(10, realFailure = PingFailure.NOT_PROBED)),
-            results,
+        val baseline = PingState.Ok(
+            ms = 10,
+            tcpMs = 10,
+            realFailure = PingFailure.NOT_PROBED,
+            tcpSamples = listOf(10L, 10L),
         )
+        assertEquals(listOf(baseline), results)
 
         gate.complete(PingState.Ok(120, tcpMs = 10))
         job.join()
         assertEquals(
             listOf(
-                PingState.Ok(10, realFailure = PingFailure.NOT_PROBED),
+                baseline,
                 PingState.Ok(120, tcpMs = 10),
             ),
             results,
@@ -135,7 +138,12 @@ class PingPoolTest {
         advanceUntilIdle()
 
         assertEquals(
-            PingState.Ok(20, realFailure = PingFailure.NOT_PROBED),
+            PingState.Ok(
+                ms = 20,
+                tcpMs = 20,
+                realFailure = PingFailure.NOT_PROBED,
+                tcpSamples = listOf(20L, 20L),
+            ),
             controller.states.value["A"],
         )
         assertFalse(controller.unavailable.value)
@@ -187,7 +195,9 @@ class PingPoolTest {
         assertEquals(2, gates.size)
 
         gates[0].complete(PingState.Ok(1))
-        advanceUntilIdle()
+        // runCurrent, not advanceUntilIdle: the second run is still waiting on
+        // its gate and the run budget must not fast-forward it.
+        runCurrent()
         assertEquals(PingState.Checking, controller.states.value["A"])
 
         gates[1].complete(PingState.Ok(2))
@@ -286,6 +296,94 @@ class PingPoolTest {
         assertFalse(controller.running.value)
         assertTrue(controller.states.value.values.none { it == PingState.Checking })
         assertEquals(PingState.Failed(PingFailure.ERROR), controller.states.value["A"])
+    }
+
+    @Test
+    fun tcpSamplesDropTheWarmupAndKeepTheMedian() {
+        assertEquals(30L, medianLatency(listOf(50, 10, 30)))
+        assertEquals(35L, medianLatency(listOf(10, 30, 40, 50)))
+        assertEquals(null, medianLatency(emptyList()))
+
+        // First sample is the warmup: 500 is dropped, median(30, 50) = 40;
+        // the answered values are kept as samples for the jitter.
+        assertEquals(
+            PingState.Ok(
+                ms = 40,
+                tcpMs = 40,
+                realFailure = PingFailure.NOT_PROBED,
+                tcpSamples = listOf(30L, 50L),
+            ),
+            aggregateTcpSamples(listOf(PingState.Ok(500), PingState.Ok(30), PingState.Ok(50))),
+        )
+        // Every attempt failed: the last failure is kept, not a generic error.
+        assertEquals(
+            PingState.Failed(PingFailure.ERROR),
+            aggregateTcpSamples(
+                listOf(PingState.Failed(PingFailure.TIMEOUT), PingState.Failed(PingFailure.ERROR)),
+            ),
+        )
+        assertEquals(PingState.Failed(PingFailure.ERROR), aggregateTcpSamples(emptyList()))
+    }
+
+    @Test
+    fun theTcpBaselineIsTheMedianOfSeveralHandshakes() = runTest {
+        val calls = AtomicInteger()
+        val results = mutableListOf<PingState>()
+        PingPool(
+            probe = PingProbe { _, _, _ -> PingState.Failed(PingFailure.TIMEOUT) },
+            tcpProbe = TcpProbe { _, _ ->
+                PingState.Ok(
+                    calls.incrementAndGet() * 10L,
+                    realFailure = PingFailure.NOT_PROBED,
+                )
+            },
+            dispatcher = UnconfinedTestDispatcher(testScheduler),
+        ).run(listOf(PingTarget("A", "A", "example.com", 443))) { _, state ->
+            results += state
+        }
+
+        assertEquals(PingPool.TCP_ATTEMPTS, calls.get())
+        // Samples 10, 20, 30: warmup 10 dropped, median(20, 30) = 25.
+        assertEquals(
+            PingState.Ok(
+                ms = 25,
+                tcpMs = 25,
+                realFailure = PingFailure.NOT_PROBED,
+                tcpSamples = listOf(20L, 30L),
+            ),
+            results.first(),
+        )
+    }
+
+    @Test
+    fun aRunOverBudgetKeepsArrivedResultsAndStopsChecking() = runTest {
+        val fast = SubscriptionOutbound(
+            "fast",
+            "vless",
+            JSONObject("""{"settings":{"vnext":[{"address":"fast.example.com","port":443}]}}"""),
+        )
+        val slow = SubscriptionOutbound(
+            "slow",
+            "vless",
+            JSONObject("""{"settings":{"vnext":[{"address":"slow.example.com","port":443}]}}"""),
+        )
+        val controller = PingController(
+            scope = this,
+            pool = PingPool(
+                probe = PingProbe { host, _, _ ->
+                    if (host == "slow.example.com") delay(PingPool.MAX_RUN_MS * 10)
+                    PingState.Ok(20)
+                },
+                dispatcher = UnconfinedTestDispatcher(testScheduler),
+            ),
+        )
+
+        controller.test(listOf(fast, slow))
+        advanceUntilIdle()
+
+        assertFalse(controller.running.value)
+        assertEquals(PingState.Ok(20), controller.states.value["fast"])
+        assertEquals(PingState.Idle, controller.states.value["slow"])
     }
 
     @Test

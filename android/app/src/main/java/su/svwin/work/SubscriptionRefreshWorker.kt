@@ -19,28 +19,30 @@ import su.svwin.data.AndroidId
 import su.svwin.data.SettingsRepository
 import su.svwin.data.SubscriptionIdentity
 import su.svwin.data.SubscriptionLoadResult
+import su.svwin.data.SubscriptionRecord
 import su.svwin.data.SubscriptionRefreshPolicy
 import su.svwin.data.SubscriptionRepository
-import su.svwin.data.SubscriptionState
 import su.svwin.data.SubscriptionUrl
+import su.svwin.data.SubscriptionsState
 
 /**
  * Background subscription refresh, driven by [SubscriptionRefreshPolicy].
  *
- * The scheduled run waits for a network *and* charging (the usual overnight
- * window); a run triggered by the network coming back only waits for the
- * network. Either way the work happens here, off the UI thread:
+ * Every saved record with a remote URL whose own schedule is due is refreshed,
+ * one after another. The scheduled run waits for a network *and* charging (the
+ * usual overnight window); a run triggered by the network coming back only
+ * waits for the network. Either way the work happens here, off the UI thread:
  * [SubscriptionRepository.load] already runs the blocking JNI fetch on
- * `Dispatchers.IO`, and this worker only touches DataStore — a running
- * tunnel is never restarted, the refreshed snapshot applies at the next
- * connection, and the selected server / HWID settings / traffic budget are
- * preserved by [SubscriptionRepository.save].
+ * `Dispatchers.IO`, and this worker only touches DataStore. The active
+ * subscription is never changed by a refresh: [SubscriptionRepository.save] is
+ * called with `existingId` and `makeActive = false`, so the selection, the
+ * allowance and the HWID settings of each record are preserved.
  *
  * Failure handling is ours, not WorkManager's: the worker returns success
- * after persisting the next due time itself (exponential backoff,
- * 1 min → 24 h), so the persisted schedule — not a framework retry — is
- * the single source of truth across process restarts. Logs carry only a
- * failure category and a server count, never the URL or a token.
+ * after persisting each record's next due time itself (exponential backoff,
+ * 1 min → 24 h), so the persisted schedules — not a framework retry — are the
+ * single source of truth across process restarts. Logs carry only a failure
+ * category and a server count, never the URL or a token.
  */
 class SubscriptionRefreshWorker(
     context: Context,
@@ -49,16 +51,13 @@ class SubscriptionRefreshWorker(
 
     override suspend fun doWork(): Result {
         val repository = SubscriptionRepository(applicationContext)
-        val state = repository.state.first()
-        val url = state.url
-        if (url == null || !SubscriptionUrl.isRemote(url)) {
-            // Nothing fetchable saved (offline share-link source or none):
-            // a later save re-arms the schedule via SvWinApplication.
-            return Result.success()
-        }
+        val subscriptions = repository.subscriptions.first()
         val now = System.currentTimeMillis()
-        if (!SubscriptionRefreshPolicy.isDue(state, now, hasNetwork = hasNetwork())) {
-            SubscriptionRefresher.enqueueScheduled(applicationContext, state, now)
+        val due = SubscriptionRefreshPolicy
+            .dueRecords(subscriptions.records, now, hasNetwork())
+            .filter(::isRefreshable)
+        if (due.isEmpty()) {
+            enqueueNext(repository, now)
             return Result.success()
         }
 
@@ -70,47 +69,68 @@ class SubscriptionRefreshWorker(
         )
         if (identityJson == null) {
             Log.w(TAG, "subscription refresh skipped: identity unavailable")
-            recordFailure(repository, state, now)
+            due.forEach { recordFailure(repository, it, now) }
+            enqueueNext(repository, now)
             return Result.success()
         }
 
-        return when (val result = repository.load(url, identityJson)) {
-            is SubscriptionLoadResult.Success -> {
-                val saveError = repository.save(url, result.subscription, result.rawJson)
-                if (saveError != null) {
-                    Log.w(TAG, "subscription refresh could not be stored")
-                    recordFailure(repository, state, now)
-                } else {
-                    // save() already reset the schedule (failures = 0, next
-                    // due one jittered interval out) in the same atomic edit.
-                    val fresh = repository.state.first()
-                    SubscriptionRefresher.enqueueScheduled(applicationContext, fresh, now)
-                    Log.i(
-                        TAG,
-                        "subscription refreshed: ${result.subscription.outbounds.size} servers",
+        for (record in due) {
+            val url = record.url ?: continue
+            when (val result = repository.load(url, identityJson)) {
+                is SubscriptionLoadResult.Success -> {
+                    // A successful save resets this record's schedule (failures
+                    // = 0, next due one jittered interval out) in the same edit.
+                    val saved = repository.save(
+                        url,
+                        result.subscription,
+                        result.rawJson,
+                        existingId = record.id,
+                        makeActive = false,
                     )
+                    if (saved.error != null) {
+                        Log.w(TAG, "subscription refresh could not be stored")
+                        recordFailure(repository, record, now)
+                    } else {
+                        Log.i(
+                            TAG,
+                            "subscription refreshed: ${result.subscription.outbounds.size} servers",
+                        )
+                    }
                 }
-                Result.success()
-            }
-            is SubscriptionLoadResult.Failure -> {
-                Log.w(TAG, "subscription refresh failed: ${result.error.javaClass.simpleName}")
-                recordFailure(repository, state, now)
-                Result.success()
+                is SubscriptionLoadResult.Failure -> {
+                    Log.w(TAG, "subscription refresh failed: ${result.error.javaClass.simpleName}")
+                    recordFailure(repository, record, now)
+                }
             }
         }
+        enqueueNext(repository, now)
+        return Result.success()
     }
 
     /** Persists the backoff schedule for one more consecutive failure. */
     private suspend fun recordFailure(
         repository: SubscriptionRepository,
-        state: SubscriptionState,
+        record: SubscriptionRecord,
         nowMillis: Long,
     ) {
-        val failures = state.refreshFailures + 1
+        val failures = record.refreshFailures + 1
         val next = SubscriptionRefreshPolicy.nextAfterFailure(nowMillis, failures)
-        repository.saveRefreshSchedule(next, failures)
-        SubscriptionRefresher.enqueueScheduled(applicationContext, state.copy(nextRefreshAtMillis = next), nowMillis)
-        Log.w(TAG, "subscription refresh retry in ${SubscriptionRefreshPolicy.backoffMillis(failures) / 1000}s (failure $failures)")
+        repository.saveRefreshSchedule(record.id, next, failures)
+        Log.w(
+            TAG,
+            "subscription refresh retry in " +
+                "${SubscriptionRefreshPolicy.backoffMillis(failures) / 1000}s (failure $failures)",
+        )
+    }
+
+    /** Arms the next run from the earliest persisted (or derived) due time. */
+    private suspend fun enqueueNext(repository: SubscriptionRepository, nowMillis: Long) {
+        val earliest = earliestDue(repository.subscriptions.first()) ?: return
+        if (earliest <= nowMillis) {
+            SubscriptionRefresher.enqueueImmediate(applicationContext)
+        } else {
+            SubscriptionRefresher.enqueueScheduled(applicationContext, earliest, nowMillis)
+        }
     }
 
     private fun hasNetwork(): Boolean {
@@ -126,46 +146,62 @@ class SubscriptionRefreshWorker(
     }
 }
 
+/** A record is refreshable when it was fetched from a remote URL. */
+private fun isRefreshable(record: SubscriptionRecord): Boolean {
+    val url = record.url ?: return false
+    return SubscriptionUrl.isRemote(url)
+}
+
+/** Earliest due time across all refreshable records, `null` when none has one. */
+private fun earliestDue(subscriptions: SubscriptionsState): Long? = subscriptions
+    .records
+    .filter(::isRefreshable)
+    .mapNotNull { SubscriptionRefreshPolicy.effectiveNextDue(it) }
+    .minOrNull()
+
 /** Scheduling glue for [SubscriptionRefreshWorker]: one unique work item. */
 object SubscriptionRefresher {
 
     const val UNIQUE_WORK_NAME = "subscription-refresh"
 
     /**
-     * Arms the schedule from the persisted state (called on process start).
+     * Arms the schedule from the persisted records (called on process start).
      *
-     * An overdue refresh enqueues an immediate network-only run; a future
-     * one enqueues the charging-constrained run at its due time. A snapshot
-     * saved before schedules existed gets one computed from its fetch time.
+     * A record saved before schedules existed gets one computed from its fetch
+     * time. An overdue refresh enqueues an immediate network-only run; a future
+     * one enqueues the charging-constrained run at its due time.
      */
     suspend fun ensureScheduled(context: Context) {
         val repository = SubscriptionRepository(context.applicationContext)
-        val state = repository.state.first()
-        if (!isRefreshable(state)) return
+        val subscriptions = repository.subscriptions.first()
         val now = System.currentTimeMillis()
-        val effective = effectiveNextDue(state) ?: return
-        if (state.nextRefreshAtMillis == null) {
-            repository.saveRefreshSchedule(effective, state.refreshFailures)
+        val dueTimes = subscriptions.records.filter(::isRefreshable).mapNotNull { record ->
+            val effective = SubscriptionRefreshPolicy.effectiveNextDue(record)
+            if (record.nextRefreshAtMillis == null && effective != null) {
+                repository.saveRefreshSchedule(record.id, effective, record.refreshFailures)
+            }
+            effective
         }
-        if (effective <= now) {
+        val earliest = dueTimes.minOrNull() ?: return
+        if (earliest <= now) {
             enqueueImmediate(context)
         } else {
-            enqueueScheduled(context, state.copy(nextRefreshAtMillis = effective), now)
+            enqueueScheduled(context, earliest, now)
         }
     }
 
     /**
-     * Network came back: if a refresh is due (typically one deferred while
-     * offline), run it now without the charging constraint. A network
-     * change alone never forces an early refresh.
+     * Network came back: if any record is due (typically one deferred while
+     * offline), run now without the charging constraint. A network change
+     * alone never forces an early refresh.
      */
     suspend fun refreshIfDueOnNetworkAvailable(context: Context) {
-        val state = SubscriptionRepository(context.applicationContext).state.first()
-        if (!isRefreshable(state)) return
+        val subscriptions = SubscriptionRepository(context.applicationContext).subscriptions.first()
         val now = System.currentTimeMillis()
-        if (SubscriptionRefreshPolicy.isDue(state, now, hasNetwork = true)) {
-            enqueueImmediate(context)
+        val due = subscriptions.records.filter(::isRefreshable).any {
+            SubscriptionRefreshPolicy.isDue(it, now, hasNetwork = true)
         }
+        if (due) enqueueImmediate(context)
     }
 
     /**
@@ -191,10 +227,9 @@ object SubscriptionRefresher {
         }
     }
 
-    /** Enqueues the charging-constrained run at the state's due time. */
-    internal fun enqueueScheduled(context: Context, state: SubscriptionState, nowMillis: Long) {
-        val next = effectiveNextDue(state) ?: return
-        val delay = (next - nowMillis).coerceAtLeast(0)
+    /** Enqueues the charging-constrained run at [nextDueMillis]. */
+    internal fun enqueueScheduled(context: Context, nextDueMillis: Long, nowMillis: Long) {
+        val delay = (nextDueMillis - nowMillis).coerceAtLeast(0)
         val request = OneTimeWorkRequestBuilder<SubscriptionRefreshWorker>()
             .setInitialDelay(delay, TimeUnit.MILLISECONDS)
             .setConstraints(
@@ -219,22 +254,6 @@ object SubscriptionRefresher {
             .build()
         WorkManager.getInstance(context.applicationContext)
             .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
-    }
-
-    private fun isRefreshable(state: SubscriptionState): Boolean {
-        val url = state.url ?: return false
-        return SubscriptionUrl.isRemote(url)
-    }
-
-    /** Persisted due time, or one derived from the last fetch (older snapshots). */
-    private fun effectiveNextDue(state: SubscriptionState): Long? {
-        state.nextRefreshAtMillis?.let { return it }
-        val updatedAt = state.updatedAt ?: return null
-        return SubscriptionRefreshPolicy.nextAfterSuccess(
-            nowMillis = updatedAt,
-            updateIntervalHours = state.loaded?.meta?.updateIntervalHours,
-            jitterFraction = SubscriptionRefreshPolicy.randomJitterFraction(),
-        )
     }
 
     private const val TAG = "SubscriptionRefresh"

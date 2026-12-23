@@ -117,13 +117,24 @@ class SettingsRepositorySettingsTest {
 
         assertEquals(ServerWhitelist.DEFAULT_MARKER, defaults.whitelistMarker)
         assertEquals(true, defaults.whitelistLastResort)
+        assertEquals(true, defaults.whitelistOnMobile)
 
         repository.setWhitelistMarker(" белый список, 🏳 ")
         repository.setWhitelistLastResort(false)
+        repository.setWhitelistOnMobile(false)
 
         val settings = repository.settings.first()
         assertEquals(" белый список, 🏳 ", settings.whitelistMarker)
         assertEquals(false, settings.whitelistLastResort)
+        assertEquals(false, settings.whitelistOnMobile)
+    }
+
+    @Test
+    fun whitelistOnMobileIsParsedFromItsKeyAndDefaultsToOn() = runTest {
+        val stored = FakeDataStore(preferencesOf(booleanPreferencesKey("whitelist_on_mobile") to false))
+
+        assertEquals(false, SettingsRepository(stored, cipher).settings.first().whitelistOnMobile)
+        assertEquals(true, SettingsRepository(FakeDataStore(), cipher).settings.first().whitelistOnMobile)
     }
 
     @Test

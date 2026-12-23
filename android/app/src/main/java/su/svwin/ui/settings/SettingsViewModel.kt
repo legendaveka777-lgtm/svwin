@@ -282,6 +282,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { repository.setWhitelistLastResort(enabled) }
     }
 
+    fun setWhitelistOnMobile(enabled: Boolean) {
+        viewModelScope.launch { repository.setWhitelistOnMobile(enabled) }
+    }
+
     /** Number of selectable servers, for the full-auto-mode size hint. */
     val serverCount: StateFlow<Int> = stores.subscription
         .map { it.selectableOutbounds.size }

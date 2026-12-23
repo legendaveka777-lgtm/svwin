@@ -25,6 +25,9 @@ interface AutoBandit {
     fun rank(keys: List<String>): BanditRanking
     fun record(key: String, success: Boolean, mbps: Double?, rttMs: Double?)
 
+    /** Drops the learned posterior (a replaced subscription starts clean). */
+    fun reset() {}
+
     /**
      * Deterministic preference order for failover: the same posterior as
      * [rank] but without a random sample, and a server cooling down after a
@@ -51,16 +54,25 @@ class NativeAutoBandit(
     /** Serializes load-modify-save: the selector and the VPN service share one instance. */
     private val stateLock = Any()
 
+    /**
+     * Draw counter mixed into the sampler seed. The posterior is persisted but
+     * the sampler state is not, so reusing one seed would replay the exact
+     * same Thompson draws for an unchanged posterior - the same three servers
+     * probed every run, with no exploration between them.
+     */
+    private var draw = 0L
+
     override fun rank(keys: List<String>): BanditRanking = synchronized(stateLock) {
         if (keys.isEmpty()) return BanditRanking(emptyList(), cold = true)
         val state = store.load()
+        val callSeed = seed + draw++
         val document = runCatching {
             JSONObject(
                 NativeCore.banditRank(
                     state,
                     JSONArray(keys).toString(),
                     AUTO_BANDIT_TOP_CANDIDATES,
-                    seed,
+                    callSeed,
                 ),
             )
         }.getOrNull() ?: return BanditRanking(keys, cold = true)
@@ -101,6 +113,10 @@ class NativeAutoBandit(
             store.save(updated)
         }
     }
+
+    override fun reset() {
+        synchronized(stateLock) { store.clear() }
+    }
 }
 
 /**
@@ -136,6 +152,11 @@ class BanditStateStore(context: Context) {
     fun save(state: String) {
         if (state.isEmpty()) return
         preferences.edit().putString(KEY_STATE, state).apply()
+    }
+
+    /** Forgets all posteriors. */
+    fun clear() {
+        preferences.edit().remove(KEY_STATE).apply()
     }
 
     private companion object {

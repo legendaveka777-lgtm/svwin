@@ -15,7 +15,6 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -29,6 +28,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -48,16 +48,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,8 +75,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,11 +88,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -102,10 +102,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
@@ -118,17 +118,22 @@ import su.svwin.data.ServerWhitelist
 import su.svwin.data.SubscriptionOutbound
 import su.svwin.data.SubscriptionState
 import su.svwin.data.SubscriptionTraffic
+import su.svwin.data.SubscriptionsState
 import su.svwin.data.whitelistMarkers
 import su.svwin.ui.components.LocalSnackbarHostState
 import su.svwin.ui.components.SvEmptyState
 import su.svwin.ui.components.SvErrorBanner
 import su.svwin.ui.components.SvInlineEmpty
 import su.svwin.ui.components.disclosureRotation
+import su.svwin.ui.motion.SvMotion
+import su.svwin.ui.motion.rememberReducedMotion
+import su.svwin.ui.motion.rememberSvHaptics
+import su.svwin.ui.motion.withReducedMotion
 import su.svwin.ui.servers.ConnectBlockReason
 import su.svwin.ui.servers.ConnectGuard
 import su.svwin.ui.servers.KeyedServer
-import su.svwin.ui.servers.PingUnavailableNotice
 import su.svwin.ui.servers.PingState
+import su.svwin.ui.servers.PingUnavailableNotice
 import su.svwin.ui.servers.ServerDisplayParser
 import su.svwin.ui.servers.ServerGroup
 import su.svwin.ui.servers.ServerGroups
@@ -141,6 +146,8 @@ import su.svwin.ui.servers.connectGuard
 import su.svwin.ui.servers.keyedServers
 import su.svwin.ui.servers.pingStateFor
 import su.svwin.ui.servers.visibleServers
+import su.svwin.ui.theme.LocalSvAurora
+import su.svwin.ui.theme.LocalSvBrand
 import su.svwin.ui.theme.LocalSvStatusColors
 import su.svwin.ui.theme.SvRadius
 import su.svwin.ui.theme.SvSize
@@ -157,7 +164,9 @@ fun ConnectScreen(
     val status by viewModel.status.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val subscription by viewModel.subscription.collectAsStateWithLifecycle()
+    val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
     val panelExpanded by viewModel.panelExpanded.collectAsStateWithLifecycle()
+    val haptics = rememberSvHaptics()
 
     val guard = connectGuard(subscription.selected, status)
     val action = connectAction(status)
@@ -165,6 +174,19 @@ fun ConnectScreen(
     // Disconnecting is the primary action of a connected tunnel; the guard
     // only governs starting a new attempt.
     val connectEnabled = guard.enabled || status == VpnStatus.CONNECTED
+
+    var pickerVisible by remember { mutableStateOf(false) }
+
+    // One haptic per state change, not per frame: success on a live tunnel,
+    // error on a failed attempt. The initial state never fires.
+    var previousStatus by remember { mutableStateOf(status) }
+    LaunchedEffect(status) {
+        when {
+            status == VpnStatus.CONNECTED && previousStatus != VpnStatus.CONNECTED -> haptics.success()
+            status == VpnStatus.ERROR && previousStatus != VpnStatus.ERROR -> haptics.error()
+        }
+        previousStatus = status
+    }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -185,9 +207,7 @@ fun ConnectScreen(
         // denied permission means the VPN status is invisible in the shade:
         // say so instead of dropping the result silently.
         if (!granted) {
-            scope.launch {
-                snackbarHostState?.showSnackbar(notificationsDisabled)
-            }
+            scope.launch { snackbarHostState?.showSnackbar(notificationsDisabled) }
         }
     }
 
@@ -217,6 +237,25 @@ fun ConnectScreen(
         }
     }
 
+    // The once-a-minute re-measure ticker lives in the ViewModel: it runs
+    // only while this screen is STARTED and stops in the background, so a
+    // hidden tab costs nothing. ON_START/ON_STOP (not RESUME) also keeps it
+    // running when a dialog is on top but the screen is still visible.
+    DisposableEffect(lifecycle, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.setVisible(true)
+                Lifecycle.Event.ON_STOP -> viewModel.setVisible(false)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            viewModel.setVisible(false)
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         ConnectBackdrop()
         ConnectContent(
@@ -224,6 +263,7 @@ fun ConnectScreen(
             status = status,
             error = error,
             subscription = subscription,
+            subscriptions = subscriptions,
             expanded = panelExpanded,
             guard = guard,
             connectEnabled = connectEnabled,
@@ -238,17 +278,30 @@ fun ConnectScreen(
             onOpenServers = onOpenServers,
             onRetry = { requestConnect() },
             onDismissError = viewModel::dismissError,
+            onQuickPick = { pickerVisible = true },
+        )
+    }
+
+    if (pickerVisible) {
+        QuickServerPickerHost(
+            viewModel = viewModel,
+            subscriptions = subscriptions,
+            onDismiss = { pickerVisible = false },
+            onOpenSubscriptions = {
+                pickerVisible = false
+                onOpenServers()
+            },
         )
     }
 }
 
 /**
- * The whole Connect screen is one [LazyColumn]: header, connect button, server
+ * The whole Connect screen is one [LazyColumn]: header, connect orb, server
  * sheet, traffic and latency are items of the same list. Happ-like: a single
  * swipe moves everything, and the server list is not a scroll area of its own
  * (§8.3 forbids nested vertical lists).
  *
- * Ping state is collected here rather than one level up so the button and the
+ * Ping state is collected here rather than one level up so the orb and the
  * status header are not recomposed by ping updates; each server row reads its
  * own chip state inside its item.
  */
@@ -258,6 +311,7 @@ private fun ConnectContent(
     status: VpnStatus,
     error: String?,
     subscription: SubscriptionState,
+    subscriptions: SubscriptionsState,
     expanded: Boolean,
     guard: ConnectGuard,
     connectEnabled: Boolean,
@@ -266,6 +320,7 @@ private fun ConnectContent(
     onOpenServers: () -> Unit,
     onRetry: () -> Unit,
     onDismissError: () -> Unit,
+    onQuickPick: () -> Unit,
 ) {
     // Held as a State, not read here: rows read it through derivedStateOf, so
     // a ping result recomposes only the chip that changed instead of the whole
@@ -350,6 +405,8 @@ private fun ConnectContent(
         serverSection(
             viewModel = viewModel,
             subscription = subscription,
+            subscriptionName = subscriptions.active?.title.orEmpty(),
+            multipleSubscriptions = subscriptions.records.size > 1,
             expanded = expanded,
             pings = pings,
             speeds = speeds,
@@ -364,6 +421,7 @@ private fun ConnectContent(
             autoModeFull = settings.autoModeFull,
             whitelistMarkers = whitelistMarkers,
             onOpenServers = onOpenServers,
+            onQuickPick = onQuickPick,
         )
         if (settings.showSpeed || subscription.loaded != null) {
             item(key = "traffic") {
@@ -387,6 +445,8 @@ private fun ConnectContent(
 private fun LazyListScope.serverSection(
     viewModel: ConnectViewModel,
     subscription: SubscriptionState,
+    subscriptionName: String,
+    multipleSubscriptions: Boolean,
     expanded: Boolean,
     pings: State<Map<String, PingState>>,
     speeds: State<Map<String, Double>>,
@@ -401,6 +461,7 @@ private fun LazyListScope.serverSection(
     autoModeFull: Boolean,
     whitelistMarkers: List<String>,
     onOpenServers: () -> Unit,
+    onQuickPick: () -> Unit,
 ) {
     if (subscription.loaded == null) {
         // Nothing to pick from: no subscription card, no filters - just
@@ -411,8 +472,11 @@ private fun LazyListScope.serverSection(
     item(key = "servers-header") {
         ServerPanelHeader(
             state = subscription,
+            subscriptionName = subscriptionName,
+            multipleSubscriptions = multipleSubscriptions,
             expanded = expanded,
             onToggle = viewModel::togglePanel,
+            onQuickPick = onQuickPick,
             onOpenServers = onOpenServers,
         )
     }
@@ -534,9 +598,14 @@ private fun ConnectBackdrop() {
     )
 }
 
+/**
+ * Centered status pill: a dot, the state name and the hint below it, as in the
+ * pre-redesign Connect screen. The session timer only appears on a live tunnel.
+ */
 @Composable
 private fun StatusHeader(status: VpnStatus, viewModel: ConnectViewModel) {
     val colors = LocalSvStatusColors.current
+    val brand = LocalSvBrand.current
     val statusColor by animateColorAsState(
         targetValue = when (status) {
             VpnStatus.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -551,46 +620,64 @@ private fun StatusHeader(status: VpnStatus, viewModel: ConnectViewModel) {
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+            border = BorderStroke(1.dp, brand.glassBorder),
             modifier = Modifier.semantics(mergeDescendants = true) {
                 liveRegion = LiveRegionMode.Polite
             },
         ) {
-            // Read in the draw phase: the color spring animates without
-            // recomposing the header on every frame.
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .drawBehind { drawCircle(statusColor) },
-            )
-            AnimatedContent(
-                targetState = status,
-                transitionSpec = {
-                    (
-                        fadeIn(animationSpec = tween(220)) +
-                            slideInVertically(animationSpec = tween(220)) { it / 3 }
-                        ) togetherWith (
-                        fadeOut(animationSpec = tween(120)) +
-                            slideOutVertically(animationSpec = tween(120)) { -it / 3 }
-                        )
-                },
-                label = "statusLabel",
-            ) { state ->
-                // During the transition both texts exist; the outgoing one is
-                // hidden from TalkBack so a live region does not announce two
-                // different statuses.
-                val outgoing = state != status
-                Text(
-                    text = stringResource(statusLabelRes(state)),
-                    style = MaterialTheme.typography.headlineSmall,
-                    modifier = if (outgoing) {
-                        Modifier.semantics { hideFromAccessibility() }
-                    } else {
-                        Modifier
-                    },
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(SvSpacing.sm),
+                modifier = Modifier.padding(horizontal = SvSpacing.xl, vertical = SvSpacing.sm),
+            ) {
+                // Read in the draw phase: the color spring animates without
+                // recomposing the header on every frame.
+                Box(
+                    modifier = Modifier
+                        .size(SvSize.statusDot)
+                        .drawBehind {
+                            drawCircle(
+                                color = statusColor.copy(alpha = 0.24f),
+                                radius = size.minDimension / 2f,
+                            )
+                            drawCircle(
+                                color = statusColor,
+                                radius = size.minDimension * 0.36f,
+                            )
+                        },
                 )
+                AnimatedContent(
+                    targetState = status,
+                    transitionSpec = {
+                        (
+                            fadeIn(animationSpec = tween(220)) +
+                                slideInVertically(animationSpec = tween(220)) { it / 3 }
+                            ) togetherWith (
+                            fadeOut(animationSpec = tween(120)) +
+                                slideOutVertically(animationSpec = tween(120)) { -it / 3 }
+                            )
+                    },
+                    label = "statusLabel",
+                ) { state ->
+                    // During the transition both texts exist; the outgoing one is
+                    // hidden from TalkBack so a live region does not announce two
+                    // different statuses.
+                    val outgoing = state != status
+                    Text(
+                        text = stringResource(statusLabelRes(state)),
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (outgoing) {
+                            Modifier.semantics { hideFromAccessibility() }
+                        } else {
+                            Modifier
+                        },
+                    )
+                }
             }
         }
         Text(
@@ -598,7 +685,7 @@ private fun StatusHeader(status: VpnStatus, viewModel: ConnectViewModel) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = SvSpacing.xxs),
+            modifier = Modifier.padding(top = SvSpacing.xxs, start = SvSpacing.lg, end = SvSpacing.lg),
         )
         AnimatedVisibility(
             visible = status == VpnStatus.CONNECTED,
@@ -623,7 +710,7 @@ private fun SessionTimer(viewModel: ConnectViewModel) {
     )
 }
 
-/** Full-auto probe progress; the Cancel button below the connect button stops it. */
+/** Full-auto probe progress; the Cancel button below the connect orb stops it. */
 @Composable
 private fun AutoModeProgressRow(progress: AutoModeProgress) {
     Surface(
@@ -653,10 +740,23 @@ private fun AutoModeProgressRow(progress: AutoModeProgress) {
                 progress = { progress.fraction },
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (progress.restricted) {
+                Text(
+                    text = stringResource(R.string.connect_auto_mode_restricted),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
 
+/**
+ * Center block: the round connect orb and the action label under it. The label
+ * is the state hint ("Подключить", "Отключить", "Повторить", a guard message)
+ * and stays clickable when it can act, so the whole middle of the screen is
+ * one control with a single obvious target.
+ */
 @Composable
 private fun ConnectBlock(
     status: VpnStatus,
@@ -674,51 +774,89 @@ private fun ConnectBlock(
                 visible = status == VpnStatus.CONNECTED,
                 color = LocalSvStatusColors.current.success,
             )
-            ConnectButton(status = status, enabled = connectEnabled, onClick = onConnect)
+            ConnectOrb(status = status, enabled = connectEnabled, onClick = onConnect)
         }
-        Spacer(Modifier.height(8.dp))
-        if (status == VpnStatus.CONNECTING || status == VpnStatus.CHECKING) {
-            TextButton(onClick = onCancel) {
-                Text(stringResource(R.string.connect_action_cancel))
-            }
-        } else {
-            val opensSubscription = !hasSubscription &&
-                !guard.enabled &&
-                guard.block == ConnectBlockReason.NO_SERVER
+        Spacer(Modifier.height(SvSpacing.sm))
+        ConnectActionLabel(
+            status = status,
+            guard = guard,
+            hasSubscription = hasSubscription,
+            onConnect = onConnect,
+            onCancel = onCancel,
+            onOpenServers = onOpenServers,
+        )
+    }
+}
+
+@Composable
+private fun ConnectActionLabel(
+    status: VpnStatus,
+    guard: ConnectGuard,
+    hasSubscription: Boolean,
+    onConnect: () -> Unit,
+    onCancel: () -> Unit,
+    onOpenServers: () -> Unit,
+) {
+    val haptics = rememberSvHaptics()
+    if (status == VpnStatus.CONNECTING || status == VpnStatus.CHECKING) {
+        TextButton(
+            onClick = {
+                haptics.tap()
+                onCancel()
+            },
+            modifier = Modifier.heightIn(min = SvSize.minTouch),
+        ) {
             Text(
-                text = connectHint(status = status, guard = guard, hasSubscription = hasSubscription),
+                text = stringResource(R.string.connect_action_cancel),
                 style = MaterialTheme.typography.titleMedium,
-                color = if (opensSubscription) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                textAlign = TextAlign.Center,
-                modifier = if (opensSubscription) {
-                    Modifier
-                        .clip(RoundedCornerShape(SvRadius.field))
-                        .clickable(
-                            onClickLabel = stringResource(R.string.servers_add_subscription),
-                            onClick = onOpenServers,
-                        )
-                        // 12 dp vertical padding around a 24 dp line is 48 dp
-                        // only at fontScale 1: keep the floor explicit.
-                        .heightIn(min = SvSize.minTouch)
-                        .padding(horizontal = SvSpacing.md, vertical = SvSpacing.md)
-                } else {
-                    Modifier
-                },
             )
-            if (!guard.enabled && guard.block == ConnectBlockReason.UNSUPPORTED_SERVER) {
-                Text(
-                    text = stringResource(R.string.connect_guard_unsupported),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
-                )
-            }
         }
+        return
+    }
+    val opensSubscription = !hasSubscription &&
+        !guard.enabled &&
+        guard.block == ConnectBlockReason.NO_SERVER
+    val clickable = opensSubscription || guard.enabled || status == VpnStatus.CONNECTED
+    val label = connectHint(status = status, guard = guard, hasSubscription = hasSubscription)
+    Text(
+        text = label,
+        style = MaterialTheme.typography.titleLarge,
+        color = if (opensSubscription) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        textAlign = TextAlign.Center,
+        modifier = if (clickable) {
+            Modifier
+                .clip(RoundedCornerShape(SvRadius.field))
+                .clickable(
+                    onClickLabel = if (opensSubscription) {
+                        stringResource(R.string.servers_add_subscription)
+                    } else {
+                        label
+                    },
+                    onClick = {
+                        haptics.tap()
+                        if (opensSubscription) onOpenServers() else onConnect()
+                    },
+                )
+                // 12 dp vertical padding around a 24 dp line is 48 dp
+                // only at fontScale 1: keep the floor explicit.
+                .heightIn(min = SvSize.minTouch)
+                .padding(horizontal = SvSpacing.md, vertical = SvSpacing.md)
+        } else {
+            Modifier.padding(horizontal = SvSpacing.md, vertical = SvSpacing.md)
+        },
+    )
+    if (!guard.enabled && guard.block == ConnectBlockReason.UNSUPPORTED_SERVER) {
+        Text(
+            text = stringResource(R.string.connect_guard_unsupported),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = SvSpacing.xl, vertical = SvSpacing.xs),
+        )
     }
 }
 
@@ -753,7 +891,7 @@ private fun ConnectAura(status: VpnStatus) {
     // looks the same before Android 12, where blur is a no-op.
     Box(
         modifier = Modifier
-            .size(190.dp)
+            .size(ORB_SIZE + 48.dp)
             .drawBehind {
                 val radius = size.minDimension / 2f
                 drawCircle(
@@ -771,7 +909,8 @@ private fun ConnectAura(status: VpnStatus) {
 @Composable
 private fun ConnectPulse(visible: Boolean, color: Color) {
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    if (!visible || !lifecycleState.isAtLeast(Lifecycle.State.STARTED)) return
+    val reducedMotion = rememberReducedMotion()
+    if (!visible || reducedMotion || !lifecycleState.isAtLeast(Lifecycle.State.STARTED)) return
     val transition = rememberInfiniteTransition(label = "connectPulse")
     val scale = transition.animateFloat(
         initialValue = 1f,
@@ -793,115 +932,123 @@ private fun ConnectPulse(visible: Boolean, color: Color) {
     )
     Box(
         modifier = Modifier
-            .size(168.dp)
+            .size(ORB_SIZE - 16.dp)
             .graphicsLayer {
                 scaleX = scale.value
                 scaleY = scale.value
                 this.alpha = alpha.value
             }
-            .drawBehind { drawCircle(color) },
+            .drawBehind {
+                drawCircle(
+                    color = color,
+                    radius = size.minDimension / 2f,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
+                )
+            },
     )
 }
 
+/**
+ * The connect control: a round orb with a lock (idle), progress ring
+ * (connecting) or check/warning icon (connected/error), a thin double rim and
+ * a soft cyan→violet interior. Press shrinks it with a spring; the tap fires a
+ * haptic and the ripple. Ring pulses stop under reduced motion and in the
+ * background.
+ */
 @Composable
-private fun ConnectButton(status: VpnStatus, enabled: Boolean, onClick: () -> Unit) {
-    val colors = LocalSvStatusColors.current
-    val haptics = LocalHapticFeedback.current
+private fun ConnectOrb(status: VpnStatus, enabled: Boolean, onClick: () -> Unit) {
+    val brand = LocalSvBrand.current
+    val aurora = LocalSvAurora.current
+    val haptics = rememberSvHaptics()
+    val reducedMotion = rememberReducedMotion()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val connecting = status == VpnStatus.CONNECTING || status == VpnStatus.CHECKING
     val clickable = enabled && !connecting
     val pressScale by animateFloatAsState(
-        targetValue = if (pressed && clickable) 0.96f else 1f,
-        animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessHigh),
-        label = "connectPress",
+        targetValue = if (pressed && clickable) SvMotion.pressScale else 1f,
+        animationSpec = SvMotion.spatialFast.withReducedMotion(reducedMotion),
+        label = "orbPress",
     )
-    val width by animateDpAsState(
-        targetValue = if (connecting) 240.dp else 168.dp,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
-        label = "connectWidth",
-    )
-    val height by animateDpAsState(
-        targetValue = if (connecting) 72.dp else 168.dp,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
-        label = "connectHeight",
-    )
-    // 50 % of the smaller side: a circle while square, a pill while wide. No
-    // separate corner animation can lag behind the size morph and leave a
-    // rounded rectangle in between.
-    val shape = RoundedCornerShape(percent = 50)
-    val baseContainer = when (status) {
-        VpnStatus.DISCONNECTED,
-        VpnStatus.CONNECTING,
-        VpnStatus.CHECKING,
-        -> MaterialTheme.colorScheme.primaryContainer
-        VpnStatus.CONNECTED -> colors.successContainer
-        VpnStatus.ERROR -> MaterialTheme.colorScheme.errorContainer
+    val (first, second) = when (status) {
+        VpnStatus.DISCONNECTED -> aurora.auroraCyan to aurora.auroraViolet
+        VpnStatus.CONNECTING, VpnStatus.CHECKING -> brand.auroraBlue to brand.auroraCyan
+        VpnStatus.CONNECTED -> aurora.auroraLime to brand.auroraCyan
+        VpnStatus.ERROR -> MaterialTheme.colorScheme.error to brand.auroraMagenta
     }
-    val containerTarget = if (!enabled && !connecting) {
-        MaterialTheme.colorScheme.surfaceContainerHighest
-    } else {
-        baseContainer
-    }
-    val containerColor = animateColorAsState(
-        targetValue = containerTarget,
-        animationSpec = tween(durationMillis = 240),
-        label = "connectContainer",
+    val glow by animateColorAsState(
+        targetValue = first,
+        animationSpec = tween(durationMillis = 320),
+        label = "orbGlow",
     )
-    val contentColor = when {
-        !enabled && !connecting -> MaterialTheme.colorScheme.onSurfaceVariant
-        status == VpnStatus.CONNECTED -> colors.onSuccessContainer
-        status == VpnStatus.ERROR -> MaterialTheme.colorScheme.onErrorContainer
-        else -> MaterialTheme.colorScheme.onPrimaryContainer
-    }
     val action = connectAction(status)
-    val stateLabel = stringResource(statusLabelRes(status))
     val actionLabel = stringResource(connectActionLabelRes(action))
     val buttonName = stringResource(connectButtonNameRes(action))
+    val stateLabel = stringResource(statusLabelRes(status))
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    // A dark glyph reads on the bright orb in both themes; the light theme
+    // needs its own ink because brand.orbContent is white there.
+    val ink = if (dark) brand.orbContent else MaterialTheme.colorScheme.onPrimaryContainer
+
+    OrbRingPulse(visible = connecting, color = glow)
 
     Box(
         modifier = Modifier
-            // Size is read in the layout phase: the square/pill morph does not
-            // recompose the button on every frame.
-            .layout { measurable, _ ->
-                val widthPx = width.roundToPx()
-                val heightPx = height.roundToPx()
-                val placeable = measurable.measure(Constraints.fixed(widthPx, heightPx))
-                layout(widthPx, heightPx) { placeable.place(0, 0) }
-            }
+            .size(ORB_SIZE)
             .graphicsLayer {
-                val scale = pressScale
-                scaleX = scale
-                scaleY = scale
+                scaleX = pressScale
+                scaleY = pressScale
             }
-            .clip(shape)
+            .clip(CircleShape)
+            // Painted before the clickable node so the ripple stays on top
+            // of the orb fill instead of being covered by it.
             .drawBehind {
-                val color = containerColor.value
-                if (enabled || connecting) {
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(color, color.copy(alpha = 0.62f)),
+                val radius = size.minDimension / 2f
+                drawCircle(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            first.copy(alpha = 0.42f),
+                            second.copy(alpha = 0.24f),
                         ),
-                    )
-                } else {
-                    drawRect(color = color)
-                }
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height),
+                    ),
+                )
+                // Interior light: off-center so the orb reads as lit, not flat.
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.32f), Color.Transparent),
+                        center = Offset(size.width * 0.28f, size.height * 0.22f),
+                        radius = radius * 1.1f,
+                    ),
+                )
+                // Thin double rim, like the old design.
+                drawCircle(
+                    color = first.copy(alpha = 0.55f),
+                    radius = radius - 1.5.dp.toPx(),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx()),
+                )
+                drawCircle(
+                    color = second.copy(alpha = 0.40f),
+                    radius = radius - 10.dp.toPx(),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+                )
             }
             .clickable(
                 enabled = clickable,
                 interactionSource = interactionSource,
-                indication = ripple(),
+                indication = ripple(bounded = true),
                 role = Role.Button,
                 onClickLabel = actionLabel,
                 onClick = {
                     // Tactile confirmation with the ripple: the tap started a
                     // connection change, not just a visual press.
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    haptics.tap()
                     onClick()
                 },
             )
-            // One focus stop for the whole button: its icon or progress text
-            // must not be announced as another control.
+            // One focus stop for the whole orb: its icon or progress must not
+            // be announced as another control.
             .semantics(mergeDescendants = true) {
                 contentDescription = buttonName
                 stateDescription = stateLabel
@@ -913,63 +1060,84 @@ private fun ConnectButton(status: VpnStatus, enabled: Boolean, onClick: () -> Un
             transitionSpec = {
                 fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(120))
             },
-            label = "connectContent",
+            label = "orbContent",
         ) { state ->
             when (state) {
-                VpnStatus.CONNECTING, VpnStatus.CHECKING -> Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        strokeWidth = 2.dp,
-                        color = contentColor,
-                    )
-                    Text(
-                        text = stringResource(
-                            if (state == VpnStatus.CHECKING) {
-                                R.string.status_checking
-                            } else {
-                                R.string.status_connecting
-                            },
-                        ),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = contentColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                VpnStatus.CONNECTING, VpnStatus.CHECKING -> CircularProgressIndicator(
+                    modifier = Modifier.size(ORB_ICON),
+                    strokeWidth = 3.dp,
+                    color = ink,
+                )
 
                 VpnStatus.CONNECTED -> Icon(
                     imageVector = Icons.Filled.CheckCircle,
                     contentDescription = null,
-                    tint = contentColor,
-                    modifier = Modifier.size(40.dp),
+                    tint = ink,
+                    modifier = Modifier.size(ORB_ICON),
                 )
 
                 VpnStatus.ERROR -> Icon(
                     imageVector = Icons.Filled.Warning,
                     contentDescription = null,
-                    tint = contentColor,
-                    modifier = Modifier.size(40.dp),
+                    tint = ink,
+                    modifier = Modifier.size(ORB_ICON),
                 )
 
                 VpnStatus.DISCONNECTED -> Icon(
                     imageVector = Icons.Filled.Lock,
                     contentDescription = null,
-                    tint = contentColor,
-                    modifier = Modifier.size(40.dp),
+                    tint = ink,
+                    modifier = Modifier.size(ORB_ICON),
                 )
             }
         }
     }
 }
 
+/** Two expanding rings while a connection is being established. */
+@Composable
+private fun OrbRingPulse(visible: Boolean, color: Color) {
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val reducedMotion = rememberReducedMotion()
+    if (!visible || reducedMotion || !lifecycleState.isAtLeast(Lifecycle.State.STARTED)) return
+    val transition = rememberInfiniteTransition(label = "orbRing")
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "orbRingProgress",
+    )
+    Box(
+        modifier = Modifier
+            .size(ORB_SIZE)
+            .drawBehind {
+                val radius = size.minDimension / 2f
+                val second = (progress + 0.5f) % 1f
+                drawCircle(
+                    color = color.copy(alpha = (1f - progress) * 0.35f),
+                    radius = radius * (1f + progress * 0.35f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
+                )
+                drawCircle(
+                    color = color.copy(alpha = (1f - second) * 0.25f),
+                    radius = radius * (1f + second * 0.35f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+                )
+            },
+    )
+}
+
 @Composable
 private fun ServerPanelHeader(
     state: SubscriptionState,
+    subscriptionName: String,
+    multipleSubscriptions: Boolean,
     expanded: Boolean,
     onToggle: () -> Unit,
+    onQuickPick: () -> Unit,
     onOpenServers: () -> Unit,
 ) {
     val selected = state.selected
@@ -1012,18 +1180,33 @@ private fun ServerPanelHeader(
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.List,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
+                if (multipleSubscriptions) {
+                    // Several subscriptions: the icon is the compact switcher
+                    // that opens the quick picker; the card body still toggles
+                    // the inline list.
+                    IconButton(onClick = onQuickPick, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.List,
+                            contentDescription = stringResource(R.string.connect_ui_quick_pick),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.List,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .padding(horizontal = SvSpacing.md),
             ) {
-                SubscriptionTitle(title = state.loaded?.meta?.title)
+                SubscriptionTitle(
+                    title = subscriptionName.ifBlank { state.loaded?.meta?.title },
+                )
                 Text(
                     text = if (expanded) {
                         stringResource(R.string.subscription_meta_servers, state.selectableOutbounds.size)
@@ -1164,6 +1347,7 @@ private fun HealthSection(viewModel: ConnectViewModel) {
                         R.string.health_check_ok,
                         health.lastLatencyMs ?: 0L,
                     )
+
                     false -> stringResource(R.string.health_check_failed)
                     null -> stringResource(R.string.health_check_pending)
                 },
@@ -1377,6 +1561,40 @@ private fun LatencyRow(latencyMs: Long?) {
     }
 }
 
+/**
+ * The quick picker owns its own ping/speed collection: it is only composed
+ * while the sheet is open, so a ping result never recomposes the Connect page.
+ */
+@Composable
+private fun QuickServerPickerHost(
+    viewModel: ConnectViewModel,
+    subscriptions: SubscriptionsState,
+    onDismiss: () -> Unit,
+    onOpenSubscriptions: () -> Unit,
+) {
+    val pings by viewModel.pings.collectAsStateWithLifecycle()
+    val speeds by viewModel.speeds.collectAsStateWithLifecycle()
+    // Opening the picker measures every server of the active subscription so
+    // the rating column is real data instead of «Нет данных» for 48 of 49
+    // rows. Results stream in server by server; leaving the sheet keeps them
+    // for the Connect chip and the Servers tab.
+    LaunchedEffect(Unit) { viewModel.testPing() }
+    QuickServerPickerSheet(
+        visible = true,
+        subscriptions = subscriptions,
+        activeId = subscriptions.active?.id,
+        pings = pings,
+        speeds = speeds,
+        onDismiss = onDismiss,
+        // The sheet emits the selection haptic itself.
+        onSelectServer = { id, tag ->
+            viewModel.activateServer(id, tag)
+            onDismiss()
+        },
+        onOpenSubscriptions = onOpenSubscriptions,
+    )
+}
+
 @StringRes
 private fun connectButtonNameRes(action: ConnectAction): Int = when (action) {
     ConnectAction.CONNECT -> R.string.connect_button_cd_connect
@@ -1402,6 +1620,11 @@ private fun statusHintRes(status: VpnStatus): Int = when (status) {
     VpnStatus.CONNECTED -> R.string.status_hint_connected
     VpnStatus.ERROR -> R.string.status_hint_error
 }
+
+/** Diameter of the connect orb: large enough to be the screen's anchor, small
+ *  enough to leave the status pill and the action label visible on 320 dp. */
+private val ORB_SIZE = 208.dp
+private val ORB_ICON = 44.dp
 
 /** Stats poll: 1 Hz, under the 2 Hz UI cap (§5.5). */
 private const val STATS_POLL_MS = 1_000L

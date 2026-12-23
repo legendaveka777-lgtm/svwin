@@ -1332,6 +1332,9 @@ fn speed_report_value(
                 "mbps": round_mbps(measurement.mbps),
                 "bytes": measurement.bytes,
                 "elapsed_ms": ping_millis(Some(measurement.elapsed)),
+                // Additive: the body window `mbps` is computed over, without
+                // the handshake that `elapsed_ms` includes.
+                "body_ms": ping_millis(Some(measurement.body_elapsed)),
                 "error": null,
                 "error_kind": null,
             });

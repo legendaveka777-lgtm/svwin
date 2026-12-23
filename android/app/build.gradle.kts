@@ -13,8 +13,8 @@ android {
         applicationId = "su.svwin"
         minSdk = 24
         targetSdk = 36
-        versionCode = 23
-        versionName = "1.5.4"
+        versionCode = 24
+        versionName = "1.6.0"
 
         // Release ships arm64-v8a only (libsvwin_jni.so is built for it); the
         // debug build additionally packages x86_64 for the emulator.
@@ -42,7 +42,7 @@ android {
             }
         }
         release {
-            // docs/design/ui.md §8.1: R8 full mode and resource shrinking are
+            //  §8.1: R8 full mode and resource shrinking are
             // part of the release build. Without them the APK carries every
             // AndroidX/Compose class, and the phone pays for it in .dex/.vdex
             // pages and class metadata (Code PSS ~22 MiB at HOME).

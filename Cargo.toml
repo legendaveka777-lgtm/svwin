@@ -8,6 +8,7 @@ members = [
     "crates/svwin-subscription",
     "crates/svwin-jni",
     "crates/svwin-bench",
+    "crates/svwin-desktop",
 ]
 
 [workspace.package]

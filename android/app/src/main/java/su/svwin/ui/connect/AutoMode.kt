@@ -25,7 +25,10 @@ import su.svwin.ui.servers.PingTarget
 import su.svwin.ui.servers.SPEED_BYTES_DEFAULT
 import su.svwin.ui.servers.SPEED_MAX_PARALLEL
 import su.svwin.ui.servers.SPEED_TIMEOUT_MS
+import su.svwin.ui.servers.SampledSpeedProbe
+import su.svwin.ui.servers.ServerRating
 import su.svwin.ui.servers.ServerSpeedStore
+import su.svwin.ui.servers.SPEED_SAMPLES
 import su.svwin.ui.servers.SpeedCache
 import su.svwin.ui.servers.SpeedProbe
 import su.svwin.ui.servers.TcpProbe
@@ -52,30 +55,36 @@ data class AutoModeProgress(
     val done: Int,
     val total: Int,
     val phase: AutoModePhase = AutoModePhase.PING,
+    /**
+     * True when the underlying network is not validated (a captive portal or
+     * a mobile link that only allows some destinations): the run then only
+     * tries the provider's whitelist servers instead of the whole list.
+     */
+    val restricted: Boolean = false,
 ) {
     /** Fraction measured, for a progress bar; 0 when there is nothing to count. */
     val fraction: Float get() = if (total <= 0) 0f else done.toFloat() / total.toFloat()
 }
 
-/** How many best-pinging servers get a speed measurement in full auto mode. */
-const val AUTO_SPEED_TOP_CANDIDATES = 3
+/** How many best-rated servers get a speed measurement in full auto mode. */
+const val AUTO_SPEED_TOP_CANDIDATES = 2
 
 /**
- * How many bandit-ranked servers get probed once the selector is warm.
- * A cold selector probes every server (the current algorithm) and only
- * learns from the outcomes.
+ * How many bandit-ranked keys the native sampler orders per draw. The
+ * bandit only orders the sweep ([banditCandidates]); every server is still
+ * probed, so a server the sampler dropped cannot silently fall out.
  */
 const val AUTO_BANDIT_TOP_CANDIDATES = 3
 
-/**
- * Speeds within this fraction of the best measured speed count as tied;
- * the tie is broken by ping. 0.10 keeps a 9.4 vs 32 Mbit/s pair decisive
- * while a 30 vs 32 Mbit/s pair goes to the faster-pinging server.
- */
-const val SPEED_TIE_FRACTION = 0.10
-
 /** Slack over the computed probe time: scheduling, progress, a slow first dial. */
 const val AUTO_PROBE_MARGIN_MS = 8_000L
+
+/**
+ * Worst case of the speed phase: [AUTO_SPEED_TOP_CANDIDATES] candidates,
+ * measured one after another ([SPEED_MAX_PARALLEL]), each a full sampled
+ * series ([SPEED_SAMPLES] samples at [SPEED_TIMEOUT_MS]).
+ */
+const val AUTO_SPEED_PHASE_BUDGET_MS = AUTO_SPEED_TOP_CANDIDATES * SPEED_SAMPLES * SPEED_TIMEOUT_MS
 
 /**
  * A full-auto run is never given more than this. Past it the measured part is
@@ -97,8 +106,10 @@ const val AUTO_PROBE_BUDGET_MAX_MS = 60_000L
 fun autoProbeBudgetMs(serverCount: Int, considerSpeed: Boolean): Long {
     val count = serverCount.coerceAtLeast(1)
     val waves = (count + PingPool.MAX_PARALLEL - 1) / PingPool.MAX_PARALLEL
-    val ping = waves.toLong() * (PingPool.TCP_TIMEOUT_MS + PingPool.REAL_TIMEOUT_MS)
-    val speed = if (considerSpeed) SPEED_TIMEOUT_MS else 0L
+    // One server costs its TCP warmup series plus one real probe.
+    val ping = waves.toLong() *
+        (PingPool.TCP_TIMEOUT_MS * PingPool.TCP_ATTEMPTS + PingPool.REAL_TIMEOUT_MS)
+    val speed = if (considerSpeed) AUTO_SPEED_PHASE_BUDGET_MS else 0L
     return (ping + speed + AUTO_PROBE_MARGIN_MS).coerceAtMost(AUTO_PROBE_BUDGET_MAX_MS)
 }
 
@@ -123,22 +134,42 @@ data class AutoModeSelection(
     val speeds: Map<String, Double> = emptyMap(),
 )
 
+/** One answered server with its rating, for the shared ranking. */
+private data class RatedServer(
+    val index: Int,
+    val server: SubscriptionOutbound,
+    val state: PingState.Ok,
+    val rating: ServerRating,
+)
+
 /**
- * Ping ranking shared by the ping pick and the speed tie-break.
- *
- * Reachability first: a real answer (the tunnel opened) outranks a TCP-only
- * fallback. Inside a group the stable server RTT ([PingState.Ok.rttMs]) decides,
- * then the through-tunnel latency on a tie, then list order. The tunnel latency
- * includes the TLS/REALITY handshake, so ranking by it picked different servers
- * run to run; the TCP RTT is the repeatable part.
+ * Rates every answered server. A cached speed is only attached to a real
+ * answer: a TCP-only server did not carry traffic, so a rate measured for it
+ * (or cached from another run) must never lift it over a working server.
  */
-private val pingRankComparator =
-    compareBy<Triple<Int, SubscriptionOutbound, PingState.Ok>>(
-        { if (it.third.isReal) 0 else 1 },
-        { it.third.rttMs },
-        { it.third.ms },
-        { it.first },
+private fun ratedServers(
+    servers: List<SubscriptionOutbound>,
+    results: Map<String, PingState>,
+    speeds: Map<String, Double>,
+): List<RatedServer> = servers.withIndex().mapNotNull { (index, server) ->
+    (pingStateFor(server, results) as? PingState.Ok)?.let { state ->
+        val speed = if (state.isReal) speedFor(server, speeds) else null
+        RatedServer(index, server, state, ServerRating.compute(state, speed))
+    }
+}
+
+/**
+ * Ranking shared by the ping pick, the speed candidates and the speed-aware
+ * choice: [ServerRating.compareForRanking] - a real answer (the tunnel
+ * opened) before a TCP-only one, then the higher score, the lower server RTT,
+ * the list order.
+ */
+private val ratingComparator = Comparator<RatedServer> { left, right ->
+    ServerRating.compareForRanking(
+        left.rating.score, left.state.isReal, left.rating.rttMs, left.index,
+        right.rating.score, right.state.isReal, right.rating.rttMs, right.index,
     )
+}
 
 /** Measured speed of [server] (`null` when absent or not a usable rate). */
 private fun speedFor(server: SubscriptionOutbound, speeds: Map<String, Double>): Double? =
@@ -146,9 +177,9 @@ private fun speedFor(server: SubscriptionOutbound, speeds: Map<String, Double>):
         ?.takeIf { it.isFinite() && it >= 0.0 }
 
 /**
- * The [limit] best servers by ping (same ranking as [pickBestServer]):
- * the candidates that earn a speed measurement in full auto mode.
- * Servers without a ping answer are never candidates.
+ * The [limit] best-rated servers (same ranking as [pickBestServer]): the
+ * candidates that earn a speed measurement in full auto mode. Servers
+ * without a ping answer are never candidates.
  */
 fun topPingCandidates(
     servers: List<SubscriptionOutbound>,
@@ -156,36 +187,26 @@ fun topPingCandidates(
     limit: Int = AUTO_SPEED_TOP_CANDIDATES,
 ): List<SubscriptionOutbound> {
     if (limit <= 0) return emptyList()
-    return servers.withIndex()
-        .mapNotNull { (index, server) ->
-            (pingStateFor(server, results) as? PingState.Ok)?.let { state ->
-                Triple(index, server, state)
-            }
-        }
-        .sortedWith(pingRankComparator)
+    return ratedServers(servers, results, emptyMap())
+        .sortedWith(ratingComparator)
         .take(limit)
-        .map { it.second }
+        .map { it.server }
 }
 
 /**
- * Picks the fastest server from measured [results].
+ * Picks the best server from measured [results] by [ServerRating].
  *
- * With usable [speeds] the measured throughput decides: the highest
- * speed wins, speeds within [SPEED_TIE_FRACTION] of it are tied and the
- * tie goes to the best ping ([pingRankComparator]: reachability, server
- * RTT, tunnel latency, list order). Only servers that answered the ping
- * can win by speed; when no candidate has a usable speed the ping ranking
- * below applies.
+ * Every answered server is rated with [ServerRating.compute] - the speed of
+ * [speeds] only for real answers - and the best one wins by
+ * [ServerRating.compareForRanking]: real before TCP-only, higher score, lower
+ * RTT, list order. A TCP-only server therefore never wins over a real answer,
+ * even with a cached speed; speed only breaks ties between real answers.
  *
- * Real probes ([PingState.Ok.isReal]) outrank TCP-only answers: the tunnel
- * actually opened. Within a group the smallest server RTT
- * ([PingState.Ok.rttMs], the TCP handshake when measured) wins, a tie is
- * broken by the through-tunnel `ms`, then by list order. When no real probe
- * answered, the smallest TCP result wins. Failed, unavailable, in-flight and
- * unmeasured servers never win; when nothing answered, [selectedTag] (or the
- * first server) is returned with `usedFallback = true`. Empty input gives
- * `null`. [results] may be partial (a run cut by its budget): a server with
- * no entry is unmeasured and never wins.
+ * Failed, unavailable, in-flight and unmeasured servers never win; when
+ * nothing answered, [selectedTag] (or the first server) is returned with
+ * `usedFallback = true`. Empty input gives `null`. [results] may be partial
+ * (a run cut by its budget): a server with no entry is unmeasured and never
+ * wins.
  */
 fun pickBestServer(
     servers: List<SubscriptionOutbound>,
@@ -194,38 +215,9 @@ fun pickBestServer(
     speeds: Map<String, Double> = emptyMap(),
 ): AutoModeSelection? {
     if (servers.isEmpty()) return null
-    val answered = servers.withIndex()
-        .mapNotNull { (index, server) ->
-            (pingStateFor(server, results) as? PingState.Ok)?.let { state ->
-                Triple(index, server, state)
-            }
-        }
-    if (speeds.isNotEmpty()) {
-        val bySpeed = answered.mapNotNull { (index, server, state) ->
-            speedFor(server, speeds)?.let { mbps -> Triple(index, server, state) to mbps }
-        }
-        if (bySpeed.isNotEmpty()) {
-            val bestSpeed = bySpeed.maxOf { it.second }
-            val threshold = bestSpeed * (1.0 - SPEED_TIE_FRACTION)
-            val winner = bySpeed
-                .filter { it.second >= threshold }
-                .minWithOrNull(
-                    Comparator { left, right -> pingRankComparator.compare(left.first, right.first) },
-                )
-                ?.first
-            if (winner != null) {
-                return AutoModeSelection(
-                    winner.second,
-                    usedFallback = false,
-                    results = results,
-                    speeds = speeds,
-                )
-            }
-        }
-    }
-    val best = answered.minWithOrNull(pingRankComparator)
+    val best = ratedServers(servers, results, speeds).minWithOrNull(ratingComparator)
     if (best != null) {
-        return AutoModeSelection(best.second, usedFallback = false, results = results, speeds = speeds)
+        return AutoModeSelection(best.server, usedFallback = false, results = results, speeds = speeds)
     }
     val fallback = servers.firstOrNull { it.tag == selectedTag } ?: servers.first()
     return AutoModeSelection(fallback, usedFallback = true, results = results, speeds = speeds)
@@ -237,18 +229,18 @@ fun pickBestServer(
  * keep their 3 s / 5 s budgets) and picks the fastest one with
  * [pickBestServer].
  *
- * With `considerSpeed` the [AUTO_SPEED_TOP_CANDIDATES] best-pinging
- * servers additionally get a download measurement ([speedProbe], at most
+ * With `considerSpeed` the [AUTO_SPEED_TOP_CANDIDATES] best-rated servers
+ * additionally get a download measurement ([speedProbe], at most
  * [speedParallel] in flight, cached for ten minutes per server+network in
- * [speedCache]) and the highest measured speed wins — ping alone often
- * picks the slower server. When every speed measurement fails the ping
- * pick stands; the speeds measured either way are returned in the
- * selection for the server list.
+ * [speedCache]); the final pick still ranks by [ServerRating], where the
+ * speed weighs into the score of real answers. When every speed measurement
+ * fails the ping rating stands; the speeds measured either way are returned
+ * in the selection for the server list.
  *
- * With a warm [bandit] the probed candidates are its Thompson-sampled top
- * [AUTO_BANDIT_TOP_CANDIDATES] instead of every server; a cold bandit keeps
- * the full sweep (the current algorithm) and only learns from it. Every
- * probe outcome is fed back into the bandit.
+ * The [bandit] never narrows the sweep: it only orders it (warm: sampled
+ * order, cold: deterministic preference with cooling servers last). Every
+ * server is probed, so a server the sampler dropped cannot silently fall out
+ * of the check. Every probe outcome is fed back into the bandit.
  *
  * Servers without an endpoint fail immediately without a probe. A probe
  * that throws is reported as a failure for that server only, never aborting
@@ -260,7 +252,7 @@ class AutoServerSelector(
     private val tcpProbe: TcpProbe? = NativePingProbe,
     private val parallel: Int = PingPool.MAX_PARALLEL,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
-    private val speedProbe: SpeedProbe = NativeSpeedProbe,
+    private val speedProbe: SpeedProbe = SampledSpeedProbe(NativeSpeedProbe),
     private val speedCache: SpeedCache = SpeedCache(),
     private val speedBytes: Int = SPEED_BYTES_DEFAULT,
     private val speedParallel: Int = SPEED_MAX_PARALLEL,
@@ -268,6 +260,12 @@ class AutoServerSelector(
 ) {
     init {
         require(speedParallel > 0) { "speedParallel must be positive" }
+    }
+
+    /** Drops cached download speeds and learned posteriors. */
+    fun reset() {
+        speedCache.clear()
+        bandit?.reset()
     }
 
     /**
@@ -318,12 +316,17 @@ class AutoServerSelector(
         val done = AtomicInteger(withoutEndpoint)
         onProgress(AutoModeProgress(done.get(), total))
         // Split the budget up front (no wall clock: the split is deterministic
-        // and works under virtual time in tests). The speed phase is one wave
-        // of SPEED_TIMEOUT_MS plus a hair of margin (the timeout event is
+        // and works under virtual time in tests). The speed phase is one
+        // sampled series per candidate (SampledSpeedProbe) bounded by
+        // SPEED_TIMEOUT_MS plus a hair of margin (the timeout event is
         // scheduled before the probes' own delays at the same instant); the
-        // ping sweep gets everything else.
+        // ping sweep gets everything else. A speed series cut by the budget
+        // yields no speed, and the ping ranking stands - never a half sample.
+        // The speed phase reserves its own worst case (two candidates, one
+        // at a time) but never more than half the run, so a slow ping sweep
+        // and a slow speed series each keep a share.
         val speedBudget =
-            if (considerSpeed) minOf(SPEED_TIMEOUT_MS + 2_000L, budgetMs / 2) else 0L
+            if (considerSpeed) minOf(AUTO_SPEED_PHASE_BUDGET_MS + 2_000L, budgetMs / 2) else 0L
         val pingBudget = (budgetMs - speedBudget).coerceAtLeast(1L)
         if (targets.isNotEmpty()) {
             val countingProbe = PingProbe { host, port, raw ->
@@ -376,10 +379,11 @@ class AutoServerSelector(
     }
 
     /**
-     * Servers this run probes. A cold bandit (or none) keeps the current
-     * algorithm: every server. Once warm, the Thompson-sampled top
-     * [AUTO_BANDIT_TOP_CANDIDATES] replace the full sweep. Servers without
-     * an endpoint carry no usable signal and are never ranked.
+     * Servers this run probes, in the order it probes them. Every server is
+     * probed - the bandit only orders the sweep (warm: Thompson-sampled order
+     * first, then the deterministic preference; cold: the preference alone,
+     * cooling servers last). Servers without an endpoint carry no usable
+     * signal and are never ranked; they keep their place at the end.
      */
     private fun banditCandidates(servers: List<SubscriptionOutbound>): List<SubscriptionOutbound> {
         val bandit = bandit ?: return servers
@@ -388,22 +392,18 @@ class AutoServerSelector(
             endpoint != null && endpoint.port > 0
         }
         if (probeable.isEmpty()) return servers
-        val ranking = bandit.rank(probeable.map { pingKey(it) })
-        if (ranking.cold) {
-            // A cold posterior must not override the ping/speed ranking, but a
-            // cooldown is deterministic evidence: probe every server, the
-            // cooling ones last, instead of retrying a just-failed server
-            // first.
-            val preferred = bandit.preferred(probeable.map { pingKey(it) })
-            val position = preferred.withIndex().associate { (index, key) -> key to index }
-            return servers.sortedBy { position[pingKey(it)] ?: Int.MAX_VALUE }
+        val keys = probeable.map { pingKey(it) }
+        val ranking = bandit.rank(keys)
+        // A cold posterior must not override the ping/speed ranking, but a
+        // cooldown is deterministic evidence: the cooling servers go last
+        // instead of being retried first.
+        val order = if (ranking.cold) {
+            bandit.preferred(keys)
+        } else {
+            (ranking.order + bandit.preferred(keys)).distinct()
         }
-        val byKey = probeable.associateBy { pingKey(it) }
-        return ranking.order
-            .mapNotNull { byKey[it] }
-            .distinct()
-            .take(AUTO_BANDIT_TOP_CANDIDATES)
-            .ifEmpty { servers }
+        val position = order.withIndex().associate { (index, key) -> key to index }
+        return servers.sortedBy { position[pingKey(it)] ?: Int.MAX_VALUE }
     }
 
     /**
@@ -417,11 +417,27 @@ class AutoServerSelector(
         speeds: Map<String, Double>,
     ) {
         val bandit = bandit ?: return
+        // Evidence that tunneling works from this network at all. Without it a
+        // failure is not the server's fault (no internet, operator blocking
+        // every tunnel) and recording it would cool every arm down, then make
+        // the next run retry all of them as the "last resort": a probe storm.
+        val anyRealAnswer = results.values.any { it is PingState.Ok && it.isReal }
         candidates.forEach { server ->
             val key = pingKey(server)
             when (val state = results[key]) {
-                is PingState.Ok -> bandit.record(key, true, speeds[key], state.ms.toDouble())
-                is PingState.Failed -> bandit.record(key, false, null, null)
+                is PingState.Ok -> when {
+                    state.isReal -> bandit.record(key, true, speeds[key], state.ms.toDouble())
+                    // TCP answered but the tunnel did not open: unusable as a
+                    // VPN server, even though the row keeps a baseline.
+                    anyRealAnswer &&
+                        (state.realFailure == PingFailure.TIMEOUT ||
+                            state.realFailure == PingFailure.ERROR) ->
+                        bandit.record(key, false, null, null)
+                    else -> Unit
+                }
+                is PingState.Failed -> if (anyRealAnswer) {
+                    bandit.record(key, false, null, null)
+                }
                 else -> Unit
             }
         }
@@ -542,7 +558,20 @@ class ProbeAutoServerPicker(
                 )
             },
         ) ?: return null
-        ServerSpeedStore.record(selection.speeds)
-        return AutoChoice(tag = selection.server.tag, usedFallback = selection.usedFallback)
+        ServerSpeedStore.record(
+            measured = selection.speeds,
+            networkKey = networkKey,
+            nowMs = System.currentTimeMillis(),
+        )
+        val chosen = selection.results[pingKey(selection.server)]
+        return AutoChoice(
+            tag = selection.server.tag,
+            usedFallback = selection.usedFallback,
+            realAnswer = (chosen as? PingState.Ok)?.isReal == true,
+        )
+    }
+
+    override fun reset() {
+        selector.reset()
     }
 }

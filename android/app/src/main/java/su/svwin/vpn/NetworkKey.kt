@@ -32,14 +32,62 @@ fun currentNetworkKey(context: Context): String {
 }
 
 /**
- * Whether a network that can reach the internet is currently active.
+ * Whether the active network is cellular (mobile data). Auto mode uses it to
+ * decide whether the provider's whitelist servers should be probed together
+ * with the normal ones ([su.svwin.data.AppSettings.whitelistOnMobile]).
  *
- * Auto mode skips its probe run otherwise: every probe would only time out
- * before the same fallback to the stored server.
+ * A missing ConnectivityManager or any failure to read the capabilities is
+ * reported as `false`: the normal pool-first behaviour is the safe default.
  */
-fun hasInternetNetwork(context: Context): Boolean {
-    val manager = context.getSystemService(ConnectivityManager::class.java) ?: return true
-    val network = manager.activeNetwork ?: return false
-    val caps = manager.getNetworkCapabilities(network) ?: return false
-    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+fun isCellularNetwork(context: Context): Boolean = try {
+    val manager = context.getSystemService(ConnectivityManager::class.java)
+    val network = manager?.activeNetwork
+    val caps = network?.let { manager.getNetworkCapabilities(it) }
+    caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+} catch (error: RuntimeException) {
+    false
+}
+
+/**
+ * How much the underlying network can be trusted before a probe run.
+ *
+ * [RESTRICTED] is the mobile-whitelist / captive-portal case: a network exists
+ * and claims internet access, but the system could not validate it. A full
+ * probe sweep there only burns timeouts - the provider's whitelist servers are
+ * the ones that may work.
+ */
+enum class NetworkState {
+    UNAVAILABLE,
+    RESTRICTED,
+    VALIDATED,
+}
+
+/**
+ * Classification from the capability flags: pure so the policy is unit
+ * tested without a ConnectivityManager.
+ */
+fun networkStateOf(
+    hasInternet: Boolean,
+    validated: Boolean,
+    captivePortal: Boolean = false,
+): NetworkState = when {
+    !hasInternet -> NetworkState.UNAVAILABLE
+    validated && !captivePortal -> NetworkState.VALIDATED
+    else -> NetworkState.RESTRICTED
+}
+
+/**
+ * State of the active network. A missing ConnectivityManager cannot be judged
+ * and stays [NetworkState.VALIDATED] (the pre-existing behaviour: probe).
+ */
+fun networkState(context: Context): NetworkState {
+    val manager = context.getSystemService(ConnectivityManager::class.java)
+        ?: return NetworkState.VALIDATED
+    val network = manager.activeNetwork ?: return NetworkState.UNAVAILABLE
+    val caps = manager.getNetworkCapabilities(network) ?: return NetworkState.UNAVAILABLE
+    return networkStateOf(
+        hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+        validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+        captivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
+    )
 }
