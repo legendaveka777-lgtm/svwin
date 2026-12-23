@@ -63,18 +63,18 @@ SOCKS5/HTTP-прокси и TUN.
 
 ## Скачать
 
-Актуальный релиз: **[SvWin 1.6.1](https://github.com/legendaveka777-lgtm/svwin/releases/tag/v1.6.2)**
+Актуальный релиз: **[SvWin 1.6.2](https://github.com/legendaveka777-lgtm/svwin/releases/tag/v1.6.2)**
 
-- APK: [SvWin-1.6.1-arm64.apk](https://github.com/legendaveka777-lgtm/svwin/releases/download/v1.6.1/SvWin-1.6.1-arm64.apk)
-- Размер: 18 624 514 Б; `versionCode 26`, `versionName 1.6.2`
-- SHA-256: `ec9282464240b36e61827db568514b654c17cb056aab5b370f127ccaacf423ff`
+- APK: [SvWin-1.6.2-arm64.apk](https://github.com/legendaveka777-lgtm/svwin/releases/download/v1.6.2/SvWin-1.6.2-arm64.apk)
+- Размер: 18 624 570 Б; `versionCode 26`, `versionName 1.6.2`
+- SHA-256: `8cdd8285d3048a74677f0db9d3f9844c4cd04339df0650a2af5a32eea1525ee6`
 - Требования: Android 7.0+ (`minSdk 24`), `arm64-v8a`
 - Подпись: `CN=SvWin, OU=SvWin, O=SvWin, C=US`, SHA-256 сертификата
   `e2a8a697f9fffe7e8aa36f94b0ae22b67391896ea24045631e09723c407069b7`
 
 ```bash
-sha256sum SvWin-1.6.1-arm64.apk
-apksigner verify --print-certs SvWin-1.6.1-arm64.apk
+sha256sum SvWin-1.6.2-arm64.apk
+apksigner verify --print-certs SvWin-1.6.2-arm64.apk
 ```
 
 ## Реализация ядра
