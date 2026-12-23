@@ -59,11 +59,11 @@ SOCKS5/HTTP-прокси и TUN.
 
 ## Скачать
 
-Актуальный релиз: **[SvWin 1.6.0](https://github.com/legendaveka777-lgtm/svwin/releases/latest)**
+Актуальный релиз: **[SvWin 1.6.1](https://github.com/legendaveka777-lgtm/svwin/releases/tag/v1.6.1)**
 
-- APK: [SvWin-1.6.1-arm64.apk](https://github.com/legendaveka777-lgtm/svwin/releases/download/v1.6.0/SvWin-1.6.1-arm64.apk)
-- Размер: 18 616 322 Б; `versionCode 25`, `versionName 1.6.1`
-- SHA-256: `ffd39df70eb5c78e4dbd2894e34a71f9cef2f6bb5c202bf130baad1c91a4c681`
+- APK: [SvWin-1.6.1-arm64.apk](https://github.com/legendaveka777-lgtm/svwin/releases/download/v1.6.1/SvWin-1.6.1-arm64.apk)
+- Размер: 18 624 514 Б; `versionCode 25`, `versionName 1.6.1`
+- SHA-256: `ec9282464240b36e61827db568514b654c17cb056aab5b370f127ccaacf423ff`
 - Требования: Android 7.0+ (`minSdk 24`), `arm64-v8a`
 - Подпись: `CN=SvWin, OU=SvWin, O=SvWin, C=US`, SHA-256 сертификата
   `e2a8a697f9fffe7e8aa36f94b0ae22b67391896ea24045631e09723c407069b7`
