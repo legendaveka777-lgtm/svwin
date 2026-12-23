@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- S9: labels and hints of the regrouped Settings screen. Only new keys
+     live here; shared settings_* strings stay in strings.xml. -->
+<resources>
+    <!-- Section titles -->
+    <string name="settings_ui_section_connection">Подключение</string>
+    <string name="settings_ui_section_network">Сеть</string>
+    <string name="settings_ui_section_appearance">Внешний вид</string>
+    <string name="settings_ui_section_advanced">Дополнительно</string>
+    <string name="settings_ui_section_diagnostics">Диагностика</string>
+    <string name="settings_ui_section_about">О приложении</string>
+
+    <!-- Auto mode -->
+    <string name="settings_ui_auto_mode_full">Авторежим (полный)</string>
+    <string name="settings_ui_auto_mode_full_summary">Проверяет все серверы и выбирает лучший по оценке: скорость ответа, стабильность и, если включено, скорость передачи. Подключение занимает дольше.</string>
+    <string name="settings_ui_auto_mode_rating">Оценка сервера — «Отлично», «Хорошо», «Средне» или «Плохо»: пинг, стабильность и измеренная скорость вместе.</string>
+    <string name="settings_ui_auto_mode_full_many">Серверов сейчас: %1$d. Все они проверяются параллельными партиями, поэтому на большом списке подключение может занять заметно дольше.</string>
+    <string name="settings_ui_auto_mode_consider_speed">Учитывать скорость</string>
+    <string name="settings_ui_auto_mode_consider_speed_summary">После пинга замеряет скорость у 2 лучших по оценке серверов: 3 замера по 256 КБ, до ~768 КБ на кандидата. Результат кешируется на 10 минут и переоценивается раз в минуту. Отключите, чтобы экономить трафик.</string>
+
+    <!-- Whitelist -->
+    <string name="settings_ui_whitelist_title">Белый список</string>
+    <string name="settings_ui_whitelist_summary">Серверы с маркером в имени: у провайдера на них обычно жёсткие лимиты.</string>
+    <string name="settings_ui_whitelist_state_last_resort">в резерве</string>
+    <string name="settings_ui_whitelist_state_shared">в общем пуле</string>
+    <string name="settings_ui_whitelist_mobile">На мобильном интернете учитывать все серверы, включая белый список</string>
+    <string name="settings_ui_whitelist_mobile_summary">На мобильной сети белый список не откладывается: все серверы проверяются в общем пуле.</string>
+
+    <!-- Connection details -->
+    <string name="settings_ui_server_order_hint">По списку — как в подписке. По пингу — сначала те, что отвечают быстрее.</string>
+
+    <!-- Network details -->
+    <string name="settings_ui_dns_strategy_hint">Авто сам решает, как спрашивать DNS. «Только IPv4» или «Только IPv6» помогают, если DNS в туннеле не отвечает.</string>
+    <string name="settings_ui_routing_hint">Через VPN идут все приложения, только выбранные или все, кроме выбранных.</string>
+
+    <!-- Advanced -->
+    <string name="settings_ui_advanced_summary">Mux, keepalive, таймауты и идентификация устройства.</string>
+    <string name="settings_ui_advanced_expand">Показать дополнительные настройки</string>
+    <string name="settings_ui_advanced_collapse">Скрыть дополнительные настройки</string>
+    <string name="settings_ui_hwid_title">Идентификация устройства (HWID)</string>
+    <string name="settings_ui_hwid_summary">Значение, которое приложение отправляет провайдеру подписки.</string>
+</resources>

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Adding a subscription: the three-step wizard (B05). -->
+    <string name="subscriptions_wizard_title">Add subscription</string>
+    <string name="subscriptions_step_url">Link</string>
+    <string name="subscriptions_step_review">Review</string>
+    <string name="subscriptions_step_done">Done</string>
+    <string name="subscriptions_close">Close</string>
+    <string name="subscriptions_url_body">Paste a subscription URL or a server share link.</string>
+    <string name="subscriptions_url_label">Subscription URL or share link</string>
+    <string name="subscriptions_url_hint">https://panel.example/sub/TOKEN or vless://…</string>
+    <string name="subscriptions_paste">Paste from clipboard</string>
+    <string name="subscriptions_scan_qr">Scan QR</string>
+    <string name="subscriptions_loading">Loading subscription…</string>
+    <string name="subscriptions_checking">Checking subscription…</string>
+    <string name="subscriptions_next">Next</string>
+    <string name="subscriptions_retry">Try again</string>
+    <string name="subscriptions_save">Save</string>
+    <string name="subscriptions_change_url">Change link</string>
+    <string name="subscriptions_servers_count">Servers: %1$d</string>
+    <string name="subscriptions_warnings_more">…and %1$d more warnings</string>
+    <string name="subscriptions_done_body">Subscription saved with %1$d servers. Pick a server in the list or connect right away.</string>
+    <string name="subscriptions_connect">Connect</string>
+    <string name="subscriptions_to_list">Back to list</string>
+
+    <!-- Cards of several subscriptions on the servers screen. -->
+    <string name="subscriptions_card_untitled">Subscription %1$d</string>
+    <string name="subscriptions_card_active">Active</string>
+    <string name="subscriptions_card_updated">Updated: %1$s</string>
+    <string name="subscriptions_activate">Make active</string>
+    <string name="subscriptions_refresh">Refresh subscription</string>
+    <string name="subscriptions_delete">Delete subscription</string>
+
+    <!-- Servers screen. -->
+    <string name="subscriptions_add">Add</string>
+    <string name="subscriptions_empty_title">No subscriptions</string>
+    <string name="subscriptions_empty_body">Add a subscription by link or scan a QR code to get a server list.</string>
+    <string name="subscriptions_active_servers">Servers of the active subscription</string>
+    <string name="subscriptions_delete_title">Delete subscription?</string>
+    <string name="subscriptions_delete_body">“%1$s” and its servers will be removed from this device.</string>
+    <string name="subscriptions_delete_confirm">Delete</string>
+    <string name="subscriptions_cancel">Cancel</string>
+</resources>

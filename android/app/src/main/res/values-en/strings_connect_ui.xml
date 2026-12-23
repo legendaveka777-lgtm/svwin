@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Connect «Пульт» (S2). Keep in sync with values/strings_connect_ui.xml. -->
+    <string name="connect_ui_quick_pick">Quick pick</string>
+    <string name="connect_ui_server_summary">Server: %1$s · %2$s</string>
+    <string name="connect_ui_server_none">none selected</string>
+    <string name="connect_ui_empty_title">No subscription</string>
+    <string name="connect_ui_empty_body">Add a subscription to pick a server and connect.</string>
+</resources>

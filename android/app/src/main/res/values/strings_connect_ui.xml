@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Connect «Пульт» (S2). Keep in sync with values-en/strings_connect_ui.xml. -->
+    <string name="connect_ui_quick_pick">Быстрый выбор</string>
+    <string name="connect_ui_server_summary">Сервер: %1$s · %2$s</string>
+    <string name="connect_ui_server_none">не выбран</string>
+    <string name="connect_ui_empty_title">Нет подписки</string>
+    <string name="connect_ui_empty_body">Добавьте подписку, чтобы выбрать сервер и подключиться.</string>
+</resources>

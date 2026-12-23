@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Server rating in lists (S10). Keep in sync with values-en/strings_rating_ui.xml. -->
+    <string name="rating_excellent">Отлично</string>
+    <string name="rating_good">Хорошо</string>
+    <string name="rating_fair">Средне</string>
+    <string name="rating_poor">Плохо</string>
+    <string name="rating_checking">Проверяется…</string>
+    <string name="rating_unknown">Нет данных</string>
+    <!-- Shown after a grade measured with a single sample: the value is a hint, not a verdict. -->
+    <string name="rating_approx">≈</string>
+    <string name="rating_provisional_description">Предварительная оценка</string>
+    <string name="rating_badge_description">Оценка сервера: %1$s</string>
+    <string name="rating_badge_description_provisional">Оценка сервера: %1$s, предварительно</string>
+</resources>

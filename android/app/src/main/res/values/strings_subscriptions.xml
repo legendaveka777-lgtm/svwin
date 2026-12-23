@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Добавление подписки: мастер из трёх шагов (B05). -->
+    <string name="subscriptions_wizard_title">Добавить подписку</string>
+    <string name="subscriptions_step_url">Ссылка</string>
+    <string name="subscriptions_step_review">Проверка</string>
+    <string name="subscriptions_step_done">Готово</string>
+    <string name="subscriptions_close">Закрыть</string>
+    <string name="subscriptions_url_body">Вставьте URL подписки или share-ссылку сервера.</string>
+    <string name="subscriptions_url_label">URL подписки или share-ссылка</string>
+    <string name="subscriptions_url_hint">https://panel.example/sub/TOKEN или vless://…</string>
+    <string name="subscriptions_paste">Вставить из буфера</string>
+    <string name="subscriptions_scan_qr">Сканировать QR</string>
+    <string name="subscriptions_loading">Загрузка подписки…</string>
+    <string name="subscriptions_checking">Проверка подписки…</string>
+    <string name="subscriptions_next">Далее</string>
+    <string name="subscriptions_retry">Попробовать снова</string>
+    <string name="subscriptions_save">Сохранить</string>
+    <string name="subscriptions_change_url">Изменить ссылку</string>
+    <string name="subscriptions_servers_count">Серверов: %1$d</string>
+    <string name="subscriptions_warnings_more">…и ещё предупреждений: %1$d</string>
+    <string name="subscriptions_done_body">Подписка сохранена, серверов: %1$d. Выберите сервер в списке или подключитесь сразу.</string>
+    <string name="subscriptions_connect">Подключиться</string>
+    <string name="subscriptions_to_list">К списку</string>
+
+    <!-- Карточки нескольких подписок на экране серверов. -->
+    <string name="subscriptions_card_untitled">Подписка %1$d</string>
+    <string name="subscriptions_card_active">Активна</string>
+    <string name="subscriptions_card_updated">Обновлено: %1$s</string>
+    <string name="subscriptions_activate">Сделать активной</string>
+    <string name="subscriptions_refresh">Обновить подписку</string>
+    <string name="subscriptions_delete">Удалить подписку</string>
+
+    <!-- Экран серверов. -->
+    <string name="subscriptions_add">Добавить</string>
+    <string name="subscriptions_empty_title">Нет подписок</string>
+    <string name="subscriptions_empty_body">Добавьте подписку по ссылке или отсканируйте QR-код, чтобы получить список серверов.</string>
+    <string name="subscriptions_active_servers">Серверы активной подписки</string>
+    <string name="subscriptions_delete_title">Удалить подписку?</string>
+    <string name="subscriptions_delete_body">«%1$s» и её серверы будут удалены с этого устройства.</string>
+    <string name="subscriptions_delete_confirm">Удалить</string>
+    <string name="subscriptions_cancel">Отмена</string>
+</resources>

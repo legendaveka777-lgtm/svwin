@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- S9: labels and hints of the regrouped Settings screen. Only new keys
+     live here; shared settings_* strings stay in strings.xml. -->
+<resources>
+    <!-- Section titles -->
+    <string name="settings_ui_section_connection">Connection</string>
+    <string name="settings_ui_section_network">Network</string>
+    <string name="settings_ui_section_appearance">Appearance</string>
+    <string name="settings_ui_section_advanced">Advanced</string>
+    <string name="settings_ui_section_diagnostics">Diagnostics</string>
+    <string name="settings_ui_section_about">About</string>
+
+    <!-- Auto mode -->
+    <string name="settings_ui_auto_mode_full">Auto mode (full)</string>
+    <string name="settings_ui_auto_mode_full_summary">Checks every server and picks the best by rating: response time, stability and, if enabled, transfer speed. Connecting takes longer.</string>
+    <string name="settings_ui_auto_mode_rating">Server rating — Excellent, Good, Fair or Poor: ping, stability and measured speed combined.</string>
+    <string name="settings_ui_auto_mode_full_many">Servers now: %1$d. All of them are checked in parallel batches, so a long list can take noticeably longer to connect.</string>
+    <string name="settings_ui_auto_mode_consider_speed">Consider speed</string>
+    <string name="settings_ui_auto_mode_consider_speed_summary">After ping, measures speed on the 2 best-rated servers: 3 samples of 256 KiB, up to ~768 KiB per candidate. The result is cached for 10 minutes and re-evaluated once a minute. Turn off to save traffic.</string>
+
+    <!-- Whitelist -->
+    <string name="settings_ui_whitelist_title">Whitelist</string>
+    <string name="settings_ui_whitelist_summary">Servers with the marker in their name: providers usually put hard limits on them.</string>
+    <string name="settings_ui_whitelist_state_last_resort">reserve</string>
+    <string name="settings_ui_whitelist_state_shared">shared pool</string>
+    <string name="settings_ui_whitelist_mobile">On mobile data, consider all servers including the whitelist</string>
+    <string name="settings_ui_whitelist_mobile_summary">On a cellular network the whitelist is not held back: every server is checked in the same pool.</string>
+
+    <!-- Connection details -->
+    <string name="settings_ui_server_order_hint">By list — as in the subscription. By ping — the fastest responders first.</string>
+
+    <!-- Network details -->
+    <string name="settings_ui_dns_strategy_hint">Auto decides how to query DNS. IPv4-only or IPv6-only help when DNS inside the tunnel does not answer.</string>
+    <string name="settings_ui_routing_hint">Traffic goes through the VPN for all apps, only the selected ones, or all except the selected ones.</string>
+
+    <!-- Advanced -->
+    <string name="settings_ui_advanced_summary">Mux, keepalive, timeouts and device identity.</string>
+    <string name="settings_ui_advanced_expand">Show advanced settings</string>
+    <string name="settings_ui_advanced_collapse">Hide advanced settings</string>
+    <string name="settings_ui_hwid_title">Device identity (HWID)</string>
+    <string name="settings_ui_hwid_summary">The value the app sends to the subscription provider.</string>
+</resources>

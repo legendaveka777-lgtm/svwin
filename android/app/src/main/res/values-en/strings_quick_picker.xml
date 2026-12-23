@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Quick server picker (B07). Keep in sync with values/strings_quick_picker.xml. -->
+    <string name="quick_picker_title">Quick pick</string>
+    <string name="quick_picker_active">Active · %1$s</string>
+    <string name="quick_picker_subscription_fallback">Subscription %1$d</string>
+    <string name="quick_picker_add_subscription">Add subscription</string>
+    <string name="quick_picker_empty_title">No subscriptions yet</string>
+    <string name="quick_picker_empty_body">Add a subscription to pick servers for connecting.</string>
+    <string name="quick_picker_no_servers_title">No servers in this subscription</string>
+    <string name="quick_picker_no_servers_body">Refresh it on the servers screen or add another one.</string>
+    <string name="quick_picker_close">Close</string>
+</resources>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Quick server picker (B07). Keep in sync with values-en/strings_quick_picker.xml. -->
+    <string name="quick_picker_title">Быстрый выбор</string>
+    <string name="quick_picker_active">Активна · %1$s</string>
+    <string name="quick_picker_subscription_fallback">Подписка %1$d</string>
+    <string name="quick_picker_add_subscription">Добавить подписку</string>
+    <string name="quick_picker_empty_title">Пока нет подписок</string>
+    <string name="quick_picker_empty_body">Добавьте подписку, чтобы выбирать серверы для подключения.</string>
+    <string name="quick_picker_no_servers_title">В подписке нет серверов</string>
+    <string name="quick_picker_no_servers_body">Обновите подписку на экране серверов или добавьте другую.</string>
+    <string name="quick_picker_close">Закрыть</string>
+</resources>
