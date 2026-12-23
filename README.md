@@ -1,8 +1,8 @@
-<a href="https://github.com/legendaveka777-lgtm/svwin/releases/latest"><img src="https://img.shields.io/badge/⬇_Скачать_SvWin_1.6.1_APK-2ea44f?style=for-the-badge" alt="Скачать SvWin 1.6.1 APK"></a>
+<a href="https://github.com/legendaveka777-lgtm/svwin/releases/latest"><img src="https://img.shields.io/badge/⬇_Скачать_SvWin_1.6.2_APK-2ea44f?style=for-the-badge" alt="Скачать SvWin 1.6.2 APK"></a>
 
-# SvWin 1.6.1
+# SvWin 1.6.2
 
-**Новая версия 1.6.1.** Быстрый, лёгкий и предсказуемый VPN-клиент для Android
+**Новая версия 1.6.2.** Быстрый, лёгкий и предсказуемый VPN-клиент для Android
 и Linux на общем Rust-ядре. Ядро, протоколы, транспорт, Android-клиент и
 десктопная версия проектировались, писались и проверялись вручную.
 
@@ -10,6 +10,10 @@ VPN-клиент для Android и утилита для Linux на общем R
 Kotlin и Jetpack Compose (Material 3), ядро подключается через JNI и работает
 в процессе приложения. Десктопный клиент использует то же ядро и умеет
 SOCKS5/HTTP-прокси и TUN.
+
+## Что нового в 1.6.2
+
+- **Иконка в уведомлении/строке состояния** — монохромный логотип Atom; плитка в «шторке» остаётся прежней кнопкой.
 
 ## Что нового в 1.6.1
 
@@ -59,10 +63,10 @@ SOCKS5/HTTP-прокси и TUN.
 
 ## Скачать
 
-Актуальный релиз: **[SvWin 1.6.1](https://github.com/legendaveka777-lgtm/svwin/releases/tag/v1.6.1)**
+Актуальный релиз: **[SvWin 1.6.1](https://github.com/legendaveka777-lgtm/svwin/releases/tag/v1.6.2)**
 
 - APK: [SvWin-1.6.1-arm64.apk](https://github.com/legendaveka777-lgtm/svwin/releases/download/v1.6.1/SvWin-1.6.1-arm64.apk)
-- Размер: 18 624 514 Б; `versionCode 25`, `versionName 1.6.1`
+- Размер: 18 624 514 Б; `versionCode 26`, `versionName 1.6.2`
 - SHA-256: `ec9282464240b36e61827db568514b654c17cb056aab5b370f127ccaacf423ff`
 - Требования: Android 7.0+ (`minSdk 24`), `arm64-v8a`
 - Подпись: `CN=SvWin, OU=SvWin, O=SvWin, C=US`, SHA-256 сертификата

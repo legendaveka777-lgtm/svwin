@@ -1304,7 +1304,7 @@ class SvWinVpnService : VpnService() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
-            .setSmallIcon(R.drawable.ic_vpn)
+            .setSmallIcon(R.drawable.ic_stat_svwin)
             .setContentIntent(openApp)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

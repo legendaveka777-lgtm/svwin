@@ -13,8 +13,8 @@ android {
         applicationId = "su.svwin"
         minSdk = 24
         targetSdk = 36
-        versionCode = 25
-        versionName = "1.6.1"
+        versionCode = 26
+        versionName = "1.6.2"
 
         // Release ships arm64-v8a only (libsvwin_jni.so is built for it); the
         // debug build additionally packages x86_64 for the emulator.

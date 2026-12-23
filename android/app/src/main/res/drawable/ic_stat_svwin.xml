@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Monochrome Atom mark for the status-bar notification icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <group
+        android:pivotX="12"
+        android:pivotY="12"
+        android:rotation="-28">
+        <path
+            android:fillColor="@android:color/transparent"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="1.0"
+            android:pathData="M4.83,12 A7.17,2.72 0 1,1 19.17,12 A7.17,2.72 0 1,1 4.83,12 Z" />
+    </group>
+    <group
+        android:pivotX="12"
+        android:pivotY="12"
+        android:rotation="40">
+        <path
+            android:fillColor="@android:color/transparent"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="0.8"
+            android:pathData="M5.81,12 A6.19,2.11 0 1,1 18.19,12 A6.19,2.11 0 1,1 5.81,12 Z" />
+    </group>
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,8.8 A3.2,3.2 0 1,1 12,15.2 A3.2,3.2 0 1,1 12,8.8 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M17.34,5.77 C17.5,6.68 17.7,6.87 18.6,7.03 C17.7,7.2 17.5,7.38 17.34,8.3 C17.18,7.38 17.0,7.2 16.08,7.03 C17.0,6.87 17.18,6.68 17.34,5.77 Z" />
+</vector>
