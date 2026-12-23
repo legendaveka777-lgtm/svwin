@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import su.svwin.R
+import su.svwin.config.Hwid
 import su.svwin.data.AndroidId
 import su.svwin.data.AppLanguage
 import su.svwin.data.AppSettings
@@ -35,6 +36,7 @@ import su.svwin.data.ServerOrder
 import su.svwin.data.ThemeMode
 import su.svwin.diagnostics.DiagnosticsRepository
 import su.svwin.svwinApp
+import su.svwin.vpn.HealthLog
 import su.svwin.vpn.MtuEstimate
 import su.svwin.vpn.MtuTraits
 import su.svwin.vpn.NetworkMtu
@@ -122,13 +124,19 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     )
 
     init {
+        // Keep the drafts in sync with the store until the user edits them:
+        // seeding once from a `first()` read could leave the field showing the
+        // default value while DataStore already had another one.
         viewModelScope.launch {
-            val stored = repository.settings.first()
-            hwidEditor.seed(stored.hwidValue)
-            presetEditor.seed(stored.presetHwidValue)
+            repository.settings.collect { stored ->
+                hwidEditor.seed(stored.hwidValue)
+                presetEditor.seed(stored.presetHwidValue)
+            }
+        }
+        viewModelScope.launch {
             // The diagnostics buffer is process-wide: apply the stored level
             // before the first event of this screen is recorded.
-            DiagnosticsRepository.setLogLevel(stored.logLevel)
+            DiagnosticsRepository.setLogLevel(repository.settings.first().logLevel)
         }
     }
 
@@ -138,6 +146,32 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setHwidMode(mode: HwidMode) {
         viewModelScope.launch { repository.setHwidMode(mode) }
+    }
+
+    /**
+     * «По умолчанию (1)»: the shipped value is a custom HWID of "1" (the same
+     * default the Rust identity uses), persisted immediately so the next
+     * subscription refresh or connect sees it without a restart.
+     */
+    fun applyHwidDefault() {
+        viewModelScope.launch {
+            repository.setHwidMode(HwidMode.CUSTOM)
+            hwidEditor.commit(AppSettings.DEFAULT_HWID)
+        }
+    }
+
+    /** «HWID телефона»: the device Android ID (auto mode). */
+    fun applyHwidDevice() {
+        viewModelScope.launch { repository.setHwidMode(HwidMode.AUTO) }
+    }
+
+    /** «Свой HWID»: validated, then persisted immediately. */
+    fun applyHwidCustom(value: String) {
+        val normalized = Hwid.normalize(value) ?: return
+        viewModelScope.launch {
+            repository.setHwidMode(HwidMode.CUSTOM)
+            hwidEditor.commit(normalized)
+        }
     }
 
     fun setHwidValue(value: String) {
@@ -264,6 +298,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setLogLevel(level: LogLevel) {
         DiagnosticsRepository.setLogLevel(level)
         viewModelScope.launch { repository.setLogLevel(level) }
+    }
+
+    /** Applies immediately to the running session and is persisted. */
+    fun setLogServerSwitches(enabled: Boolean) {
+        HealthLog.logServerSwitches = enabled
+        viewModelScope.launch { repository.setLogServerSwitches(enabled) }
     }
 
     fun setAutoModeFull(enabled: Boolean) {

@@ -10,4 +10,8 @@
     <string name="quick_picker_no_servers_title">No servers in this subscription</string>
     <string name="quick_picker_no_servers_body">Refresh it on the servers screen or add another one.</string>
     <string name="quick_picker_close">Close</string>
+    <string name="quick_picker_all_subscriptions">All</string>
+    <string name="quick_picker_no_enabled_title">No subscriptions enabled</string>
+    <string name="quick_picker_no_enabled_body">Enable a subscription on the servers screen to make its servers available.</string>
+    <string name="quick_picker_manage_subscriptions">Manage subscriptions</string>
 </resources>

@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -110,7 +111,7 @@ class SubscriptionRepository internal constructor(
 
     /** Active-subscription projection kept for the old single-state readers. */
     val state: Flow<SubscriptionState> = subscriptions
-        .map { it.subscription }
+        .map { it.combined }
         .flowOn(Dispatchers.Default)
 
     /**
@@ -264,6 +265,41 @@ class SubscriptionRepository internal constructor(
     suspend fun selectSubscription(subscriptionId: String) {
         editRecord(subscriptionId) { preferences, _ ->
             preferences[KEY_ACTIVE_ID] = subscriptionId
+        }
+    }
+
+    /**
+     * Includes or excludes one subscription from the shared server list.
+     *
+     * Disabling the active record moves the focus to another enabled record
+     * (or the first remaining one) so the active badge never points at a
+     * subscription whose servers are hidden. Unknown ids are ignored.
+     */
+    suspend fun setEnabled(subscriptionId: String, enabled: Boolean) {
+        editRecord(subscriptionId) { preferences, ids ->
+            preferences[recordEnabledKey(subscriptionId)] = enabled
+            if (!enabled && preferences[KEY_ACTIVE_ID] == subscriptionId) {
+                val next = ids.firstOrNull {
+                    it != subscriptionId && (preferences[recordEnabledKey(it)] ?: true)
+                } ?: ids.firstOrNull { it != subscriptionId }
+                if (next == null) {
+                    preferences.remove(KEY_ACTIVE_ID)
+                } else {
+                    preferences[KEY_ACTIVE_ID] = next
+                }
+            }
+        }
+    }
+
+    /** Includes or excludes every saved subscription at once. */
+    suspend fun setAllEnabled(enabled: Boolean) {
+        try {
+            dataStore.edit { preferences ->
+                val ids = parseIds(preferences[KEY_IDS])
+                ids.forEach { id -> preferences[recordEnabledKey(id)] = enabled }
+            }
+        } catch (error: IOException) {
+            Log.w(TAG, "cannot persist the subscription changes", error)
         }
     }
 
@@ -456,6 +492,8 @@ class SubscriptionRepository internal constructor(
                 traffic = storedTraffic(id) ?: loaded?.meta?.userinfo?.toTraffic(),
                 nextRefreshAtMillis = this[recordNextRefreshKey(id)],
                 refreshFailures = this[recordFailuresKey(id)] ?: 0,
+                // A record saved before the flag existed counts as enabled.
+                enabled = this[recordEnabledKey(id)] ?: true,
             )
         }
         return SubscriptionsState(
@@ -572,6 +610,7 @@ class SubscriptionRepository internal constructor(
     private fun MutablePreferences.removeRecordKeys(id: String) {
         remove(recordBlobKey(id))
         remove(recordSelectedKey(id))
+        remove(recordEnabledKey(id))
         remove(recordNextRefreshKey(id))
         remove(recordFailuresKey(id))
         remove(recordTrafficTotalKey(id))
@@ -724,6 +763,7 @@ class SubscriptionRepository internal constructor(
 
         fun recordBlobKey(id: String) = stringPreferencesKey("subs.v2.rec.$id.blob")
         fun recordSelectedKey(id: String) = stringPreferencesKey("subs.v2.rec.$id.selected_tag")
+        fun recordEnabledKey(id: String) = booleanPreferencesKey("subs.v2.rec.$id.enabled")
         fun recordNextRefreshKey(id: String) = longPreferencesKey("subs.v2.rec.$id.next_refresh_at")
         fun recordFailuresKey(id: String) = intPreferencesKey("subs.v2.rec.$id.failures")
         fun recordTrafficTotalKey(id: String) = longPreferencesKey("subs.v2.rec.$id.traffic_total")

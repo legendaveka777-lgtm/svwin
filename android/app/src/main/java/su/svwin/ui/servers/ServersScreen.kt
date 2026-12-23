@@ -348,8 +348,20 @@ private fun ServersContent(
     }
     val searched = remember(visible, query) { searchServers(visible, query) }
     val searchActive = query.isNotBlank()
-    val groups = remember(active?.title, searched) {
-        ServerGroups.build(listOf(active?.title to searched))
+    val groups = remember(subscriptions.enabledRecords, searched) {
+        val enabled = subscriptions.enabledRecords
+        if (enabled.size <= 1) {
+            ServerGroups.build(listOf(enabled.firstOrNull()?.title to searched))
+        } else {
+            enabled.mapNotNull { record ->
+                val own = searched.filter { it.subscriptionId == record.id }
+                if (own.isEmpty()) {
+                    null
+                } else {
+                    ServerGroup(title = record.title, servers = own, id = record.id)
+                }
+            }
+        }
     }
     val keyedGroups = remember(groups) {
         groups.map { group -> group to keyedServers(group.servers) }
@@ -398,6 +410,7 @@ private fun ServersContent(
                     onActivate = { onActivate(record.id) },
                     onRefresh = { onRefreshSubscription(record.id) },
                     onDelete = { onDeleteSubscription(record) },
+                    onEnabledChange = { enabled -> viewModel.setEnabled(record.id, enabled) },
                 )
             }
             if (subscriptions.records.size > 1) {
@@ -428,6 +441,14 @@ private fun ServersContent(
         when {
             loading && state.loaded == null && subscriptions.records.isNotEmpty() ->
                 item(key = "skeleton") { SvServerSkeletonList() }
+
+            subscriptions.records.isNotEmpty() && !subscriptions.hasEnabled -> item(key = "empty-enabled") {
+                SvEmptyState(
+                    icon = Icons.AutoMirrored.Filled.List,
+                    title = stringResource(R.string.subscriptions_all_disabled_title),
+                    body = stringResource(R.string.subscriptions_all_disabled_body),
+                )
+            }
 
             subscriptions.records.isNotEmpty() && servers.isEmpty() -> item(key = "empty-servers") {
                 SvEmptyState(
@@ -467,12 +488,12 @@ private fun ServersContent(
                             val outbound = keyedServer.outbound
                             ServerRow(
                                 outbound = outbound,
-                                selected = outbound.tag == state.selectedTag,
+                                selected = state.isSelected(outbound),
                                 pings = pings,
                                 compact = compact,
                                 speeds = speeds,
                                 whitelist = ServerWhitelist.matches(outbound, whitelistMarkers),
-                                onClick = { viewModel.select(outbound.tag) },
+                                onClick = { viewModel.select(outbound.subscriptionId, outbound.tag) },
                                 modifier = animateServerItem(),
                             )
                         }

@@ -414,6 +414,7 @@ class SvWinVpnService : VpnService() {
             "netchange",
             error = "action=${action.name} elapsed_ms=$elapsed network=${link ?: 0} " +
                 "mtu=$activeMtu->$nextMtu report=${report ?: "failed"}",
+            planned = true,
         )
         DiagnosticsRepository.record(
             "netchange",
@@ -449,6 +450,7 @@ class SvWinVpnService : VpnService() {
             HealthLog.event(
                 "netchange-rebind-failed",
                 error = error.message ?: error.javaClass.simpleName,
+                planned = true,
             )
             null
         } catch (error: LinkageError) {
@@ -456,6 +458,7 @@ class SvWinVpnService : VpnService() {
             HealthLog.event(
                 "netchange-rebind-failed",
                 error = error.message ?: error.javaClass.simpleName,
+                planned = true,
             )
             null
         }
@@ -594,7 +597,7 @@ class SvWinVpnService : VpnService() {
             publishProbeResult(session, server, result)
             return sessions.isCurrent(session.token)
         }
-        HealthLog.event("probe-failed", server = server.tag, error = result.detail)
+        HealthLog.event("probe-failed", server = server.tag, error = result.detail, planned = true)
         val applied = session.ifActive {
             recordFailure(server, attempt = 1, result.detail + counterDelta(before, counters()))
             rotation?.onConnectionLost(server)
@@ -735,7 +738,7 @@ class SvWinVpnService : VpnService() {
             val started = session.ifActive {
                 activeServer = server
                 publishAttempt(server, index + 1, cycle.attempts.size)
-                HealthLog.event("attempt", server = server.tag, attempt = index + 1)
+                HealthLog.event("attempt", server = server.tag, attempt = index + 1, planned = true)
                 if (!startNative(server)) {
                     recordFailure(server, index + 1, "native start failed")
                     false
@@ -1016,7 +1019,7 @@ class SvWinVpnService : VpnService() {
                 updatedAt = System.currentTimeMillis(),
             )
         }
-        HealthLog.event("check-failed", server = server.tag, attempt = attempt, error = reason)
+        HealthLog.event("check-failed", server = server.tag, attempt = attempt, error = reason, planned = true)
     }
 
     /** Every server of the cycle failed: publish an error and drop the tunnel. */
@@ -1228,7 +1231,7 @@ class SvWinVpnService : VpnService() {
         }
         lastStartIntent = rebuilt
         DiagnosticsRepository.record("vpn", "tunnel restart requested")
-        HealthLog.event("restart")
+        HealthLog.event("restart", planned = true)
         healthJob?.cancel()
         healthJob = null
         releaseTunnel()
@@ -1240,7 +1243,7 @@ class SvWinVpnService : VpnService() {
         // not publish ERROR/CONNECTED over the DISCONNECTED published below.
         sessions.invalidate()
         DiagnosticsRepository.record("vpn", "disconnect requested")
-        HealthLog.event("disconnect")
+        HealthLog.event("disconnect", planned = true)
         healthJob?.cancel()
         healthJob = null
         releaseTunnel()

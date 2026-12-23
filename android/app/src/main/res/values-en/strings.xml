@@ -173,6 +173,17 @@
     <string name="settings_hwid_error_too_long">At most 128 characters.</string>
     <string name="settings_hwid_error_non_ascii">Latin letters, digits and ASCII only.</string>
     <string name="settings_hwid_error_forbidden">No spaces or control characters.</string>
+    <string name="settings_hwid_row">HWID</string>
+    <string name="settings_hwid_row_summary">Now: %1$s · sent as: %2$s</string>
+    <string name="settings_hwid_dialog_title">HWID</string>
+    <string name="settings_hwid_option_default">Default (1)</string>
+    <string name="settings_hwid_option_default_summary">The standard value 1</string>
+    <string name="settings_hwid_option_device">Phone HWID</string>
+    <string name="settings_hwid_option_device_summary">The device Android ID (auto)</string>
+    <string name="settings_hwid_option_custom">Custom HWID</string>
+    <string name="settings_hwid_option_custom_summary">Enter your own value</string>
+    <string name="settings_hwid_save">Save</string>
+    <string name="settings_hwid_cancel">Cancel</string>
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_theme">Theme</string>
     <string name="settings_theme_system">System</string>
@@ -272,6 +283,8 @@
     <string name="settings_compact_list_summary">Denser rows in the server list.</string>
     <string name="settings_log_level">Log level</string>
     <string name="settings_log_level_summary">Minimum severity of app events in the exported logs. Core logs are filtered by the core.</string>
+    <string name="settings_log_server_switches">Log server switches</string>
+    <string name="settings_log_server_switches_summary">Record server switches, reconnects and service restarts in diagnostics. Off by default: they are not errors.</string>
     <string name="settings_log_level_error">Errors</string>
     <string name="settings_log_level_warn">Warnings</string>
     <string name="settings_log_level_info">Info</string>

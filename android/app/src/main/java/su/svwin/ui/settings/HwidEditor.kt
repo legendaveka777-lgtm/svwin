@@ -53,6 +53,17 @@ class HwidEditor(
     }
 
     /**
+     * Applies [newValue] as the draft and persists it immediately, bypassing
+     * the debounce. Used by explicit "save" actions (the HWID dialog) where
+     * the value must be stored before the screen can go away.
+     */
+    fun commit(newValue: String) {
+        edited = true
+        _value.value = newValue
+        schedule(delayMs = 0L)
+    }
+
+    /**
      * Persists the current draft immediately (focus loss, `onStop`).
      * A no-op before the first edit: a spurious focus callback must not write
      * the initial default over the stored value.

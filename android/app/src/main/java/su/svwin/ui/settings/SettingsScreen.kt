@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -40,6 +42,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -50,13 +53,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -70,8 +71,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.roundToInt
 import su.svwin.R
@@ -127,10 +126,11 @@ fun SettingsScreen(
     val serverCount by viewModel.serverCount.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
-    val onHwidFocusLost = remember(viewModel) { { viewModel.flushHwid() } }
-    // Errors of the HWID fields appear only after the user typed or left the
-    // field; a fresh screen (or a mode switch) is not an error (UX audit U10).
-    var hwidTouched by remember { mutableStateOf(false) }
+    // One HWID row opens a dialog with the three choices; nothing about HWID
+    // is spread over the screen. The draft is local until the user saves it.
+    var hwidDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var hwidDraft by rememberSaveable { mutableStateOf("") }
+    var hwidDraftTouched by rememberSaveable { mutableStateOf(false) }
     var confirmHwidReset by rememberSaveable { mutableStateOf(false) }
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -143,7 +143,6 @@ fun SettingsScreen(
                 TextButton(
                     onClick = {
                         confirmHwidReset = false
-                        hwidTouched = false
                         viewModel.resetHwid()
                     },
                 ) {
@@ -158,8 +157,29 @@ fun SettingsScreen(
         )
     }
 
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        viewModel.flushHwid()
+    if (hwidDialogOpen) {
+        HwidDialog(
+            current = hwidChoice(settings),
+            draft = hwidDraft,
+            touched = hwidDraftTouched,
+            onDraftChange = {
+                hwidDraft = it
+                hwidDraftTouched = true
+            },
+            onDefault = {
+                viewModel.applyHwidDefault()
+                hwidDialogOpen = false
+            },
+            onDevice = {
+                viewModel.applyHwidDevice()
+                hwidDialogOpen = false
+            },
+            onCustom = {
+                viewModel.applyHwidCustom(hwidDraft)
+                hwidDialogOpen = false
+            },
+            onDismiss = { hwidDialogOpen = false },
+        )
     }
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -569,53 +589,22 @@ fun SettingsScreen(
                         titleRes = R.string.settings_ui_hwid_title,
                         summaryRes = R.string.settings_ui_hwid_summary,
                     )
-                    ChoiceChips(
-                        labelRes = R.string.settings_hwid_mode,
-                        options = listOf(
-                            R.string.settings_hwid_mode_auto to (settings.hwidMode == HwidMode.AUTO),
-                            R.string.settings_hwid_mode_custom to (settings.hwidMode == HwidMode.CUSTOM),
-                            R.string.settings_hwid_mode_preset to (settings.hwidMode == HwidMode.PRESET),
+                    ActionRow(
+                        titleRes = R.string.settings_hwid_row,
+                        summary = stringResource(
+                            R.string.settings_hwid_row_summary,
+                            stringResource(hwidChoiceLabelRes(hwidChoice(settings))),
+                            hwidPreviewText(hwidPreview, gateInvalid = false),
                         ),
-                        onSelect = { index ->
-                            hwidTouched = false
-                            viewModel.setHwidMode(
-                                when (index) {
-                                    0 -> HwidMode.AUTO
-                                    1 -> HwidMode.CUSTOM
-                                    else -> HwidMode.PRESET
-                                },
-                            )
+                        icon = Icons.Filled.Edit,
+                        onClick = {
+                            hwidDraft = when (settings.hwidMode) {
+                                HwidMode.PRESET -> presetHwidValue
+                                else -> hwidValue
+                            }
+                            hwidDraftTouched = false
+                            hwidDialogOpen = true
                         },
-                    )
-                    when (settings.hwidMode) {
-                        HwidMode.AUTO -> Text(
-                            text = stringResource(R.string.settings_hwid_auto_hint),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        )
-
-                        HwidMode.CUSTOM -> HwidValueField(
-                            value = hwidValue,
-                            labelRes = R.string.settings_hwid_value,
-                            touched = hwidTouched,
-                            onValueChange = viewModel::setHwidValue,
-                            onTouched = { hwidTouched = true },
-                            onFocusLost = onHwidFocusLost,
-                        )
-
-                        HwidMode.PRESET -> HwidValueField(
-                            value = presetHwidValue,
-                            labelRes = R.string.settings_hwid_preset_value,
-                            touched = hwidTouched,
-                            onValueChange = viewModel::setPresetHwidValue,
-                            onTouched = { hwidTouched = true },
-                            onFocusLost = onHwidFocusLost,
-                        )
-                    }
-                    SvInfoRow(
-                        title = stringResource(R.string.settings_hwid_preview),
-                        value = hwidPreviewText(hwidPreview, gateInvalid = hwidTouched),
                         divider = false,
                     )
                 }
@@ -651,6 +640,12 @@ fun SettingsScreen(
                         },
                     )
                     HintText(stringResource(R.string.settings_log_level_summary))
+                    SwitchRow(
+                        title = stringResource(R.string.settings_log_server_switches),
+                        summary = stringResource(R.string.settings_log_server_switches_summary),
+                        checked = settings.logServerSwitches,
+                        onCheckedChange = viewModel::setLogServerSwitches,
+                    )
                     ActionRow(
                         titleRes = R.string.settings_diagnostics_share,
                         summary = stringResource(R.string.settings_diagnostics_share_summary),
@@ -1072,57 +1067,134 @@ private fun dohSupportingText(reason: DohUrl.Reason): String = when (reason) {
     DohUrl.Reason.NO_HOST -> stringResource(R.string.settings_dns_error_host)
 }
 
+/** The three HWID choices of the settings dialog. */
+private enum class HwidChoice { DEFAULT, DEVICE, CUSTOM }
+
+/**
+ * Current choice for the stored settings. `preset` has no option of its own
+ * (the dialog only offers the three user-facing values): it shows up as the
+ * custom entry so an old preset can be seen and re-saved.
+ */
+private fun hwidChoice(settings: AppSettings): HwidChoice = when {
+    settings.hwidMode == HwidMode.AUTO -> HwidChoice.DEVICE
+    settings.hwidMode == HwidMode.CUSTOM &&
+        settings.hwidValue.trim() == AppSettings.DEFAULT_HWID -> HwidChoice.DEFAULT
+    else -> HwidChoice.CUSTOM
+}
+
+@StringRes
+private fun hwidChoiceLabelRes(choice: HwidChoice): Int = when (choice) {
+    HwidChoice.DEFAULT -> R.string.settings_hwid_option_default
+    HwidChoice.DEVICE -> R.string.settings_hwid_option_device
+    HwidChoice.CUSTOM -> R.string.settings_hwid_option_custom
+}
+
+/**
+ * HWID picker: one of the three choices, with the custom value entered here
+ * instead of in a field spread over the screen. Picking a fixed value applies
+ * it immediately; a custom value is validated and saved explicitly.
+ */
 @Composable
-private fun HwidValueField(
-    value: String,
-    @StringRes labelRes: Int,
+private fun HwidDialog(
+    current: HwidChoice,
+    draft: String,
     touched: Boolean,
-    onValueChange: (String) -> Unit,
-    onTouched: () -> Unit,
-    onFocusLost: () -> Unit,
+    onDraftChange: (String) -> Unit,
+    onDefault: () -> Unit,
+    onDevice: () -> Unit,
+    onCustom: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    val validation = Hwid.validate(value)
+    var customSelected by rememberSaveable { mutableStateOf(current == HwidChoice.CUSTOM) }
+    val validation = Hwid.validate(draft)
     val showError = touched && validation is Hwid.Validation.Invalid
-    // The focus tracker must survive recompositions (every keystroke
-    // recomposes this field), so callbacks are read through updated state
-    // instead of being remember keys.
-    val currentOnTouched by rememberUpdatedState(onTouched)
-    val currentOnFocusLost by rememberUpdatedState(onFocusLost)
-    val focusModifier = remember {
-        // FocusLossTracker fires only on focused -> unfocused: onFocusChanged
-        // also reports Inactive on attach, which is not a user interaction.
-        val tracker = FocusLossTracker {
-            currentOnTouched()
-            currentOnFocusLost()
-        }
-        Modifier.onFocusChanged { focusState -> tracker.onFocusChanged(focusState.isFocused) }
-    }
-    OutlinedTextField(
-        value = value,
-        onValueChange = {
-            onTouched()
-            onValueChange(it)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_hwid_dialog_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                HwidOptionRow(
+                    labelRes = R.string.settings_hwid_option_default,
+                    summaryRes = R.string.settings_hwid_option_default_summary,
+                    selected = current == HwidChoice.DEFAULT && !customSelected,
+                    onClick = onDefault,
+                )
+                HwidOptionRow(
+                    labelRes = R.string.settings_hwid_option_device,
+                    summaryRes = R.string.settings_hwid_option_device_summary,
+                    selected = current == HwidChoice.DEVICE && !customSelected,
+                    onClick = onDevice,
+                )
+                HwidOptionRow(
+                    labelRes = R.string.settings_hwid_option_custom,
+                    summaryRes = R.string.settings_hwid_option_custom_summary,
+                    selected = customSelected,
+                    onClick = { customSelected = true },
+                )
+                if (customSelected) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = onDraftChange,
+                        label = { Text(stringResource(R.string.settings_hwid_value)) },
+                        isError = showError,
+                        supportingText = {
+                            Text(
+                                text = if (showError) {
+                                    hwidSupportingText(validation)
+                                } else {
+                                    stringResource(R.string.settings_hwid_hint)
+                                },
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         },
-        label = { Text(stringResource(labelRes)) },
-        isError = showError,
-        supportingText = {
-            Text(
-                text = if (showError) {
-                    hwidSupportingText(validation)
-                } else {
-                    stringResource(R.string.settings_hwid_hint)
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        confirmButton = {
+            if (customSelected) {
+                TextButton(
+                    onClick = onCustom,
+                    enabled = validation is Hwid.Validation.Valid,
+                ) {
+                    Text(stringResource(R.string.settings_hwid_save))
+                }
+            }
         },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.settings_hwid_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun HwidOptionRow(
+    @StringRes labelRes: Int,
+    @StringRes summaryRes: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .then(focusModifier),
-    )
+            .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Column(modifier = Modifier.padding(start = 8.dp)) {
+            Text(text = stringResource(labelRes), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = stringResource(summaryRes),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable

@@ -35,9 +35,13 @@
     <string name="subscriptions_add">Add</string>
     <string name="subscriptions_empty_title">No subscriptions</string>
     <string name="subscriptions_empty_body">Add a subscription by link or scan a QR code to get a server list.</string>
-    <string name="subscriptions_active_servers">Servers of the active subscription</string>
+    <string name="subscriptions_active_servers">Subscription servers</string>
     <string name="subscriptions_delete_title">Delete subscription?</string>
     <string name="subscriptions_delete_body">“%1$s” and its servers will be removed from this device.</string>
     <string name="subscriptions_delete_confirm">Delete</string>
     <string name="subscriptions_cancel">Cancel</string>
+    <string name="subscriptions_card_enabled">Enabled</string>
+    <string name="subscriptions_all_disabled_title">All subscriptions are off</string>
+    <string name="subscriptions_all_disabled_body">Turn on at least one subscription so its servers appear in the list and in Connect.</string>
+    <string name="error_no_enabled_subscription">No subscriptions enabled</string>
 </resources>

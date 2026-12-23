@@ -106,6 +106,7 @@ object VpnSession {
             VpnState.error.value = null
             val settingsRepository = SettingsRepository(context)
             val settings = settingsRepository.settings.first()
+            HealthLog.logServerSwitches = settings.logServerSwitches
             val hwid = when (settings.hwidMode) {
                 HwidMode.CUSTOM -> settings.hwidValue
                 HwidMode.AUTO -> AndroidId.read(context)
@@ -115,11 +116,19 @@ object VpnSession {
                 fail(context, context.getString(R.string.error_android_id_unavailable))
                 return false
             }
-            val subscriptionState = SubscriptionRepository(context).state.first()
+            val subscriptionsState = SubscriptionRepository(context).subscriptions.first()
+            val subscriptionState = subscriptionsState.combined
+            if (subscriptionsState.records.isNotEmpty() && !subscriptionsState.hasEnabled) {
+                fail(context, context.getString(R.string.error_no_enabled_subscription))
+                return false
+            }
             // The same auto scenario runs for every entry point: the tile and
             // the widget reach this method, not the Connect screen.
-            val override = selectedTagOverride
-                ?: autoSelect(context, settings, subscriptionState, generation)
+            val autoChoice = if (selectedTagOverride == null) {
+                autoSelect(context, settings, subscriptionState, generation)
+            } else {
+                null
+            }
             if (generation != gate.current()) {
                 // Cancelled while probing: the disconnect owns the state now.
                 if (VpnState.status.value == VpnStatus.CHECKING) {
@@ -127,12 +136,18 @@ object VpnSession {
                 }
                 return false
             }
-            val server = if (override != null) {
-                subscriptionState.selectableOutbounds.firstOrNull {
-                    it.tag == override
+            val server = when {
+                selectedTagOverride != null -> subscriptionState.selectableOutbounds.firstOrNull {
+                    it.tag == selectedTagOverride
                 }
-            } else {
-                subscriptionState.selected
+
+                autoChoice != null -> subscriptionState.selectableOutbounds.firstOrNull {
+                    it.tag == autoChoice.tag &&
+                        (autoChoice.subscriptionId == null ||
+                            it.subscriptionId == autoChoice.subscriptionId)
+                }
+
+                else -> subscriptionState.selected
             }
             if (server == null) {
                 fail(context, context.getString(R.string.error_no_server_selected))
@@ -266,7 +281,7 @@ object VpnSession {
         settings: AppSettings,
         subscription: SubscriptionState,
         generation: Long,
-    ): String? {
+    ): AutoChoice? {
         if (!settings.autoModeFull) return null
         if (subscription.selectableOutbounds.size <= 1) return null
         val previous = VpnState.status.value
@@ -285,7 +300,7 @@ object VpnSession {
         val restricted = network == NetworkState.RESTRICTED
         VpnState.autoFallback.value = false
         VpnState.status.value = VpnStatus.CHECKING
-        var chosen: String? = null
+        var chosen: AutoChoice? = null
         try {
             val choice = AutoSelector.choose(
                 settings = settings,
@@ -305,7 +320,7 @@ object VpnSession {
                 // first server of the list. Keep the stored selection and only
                 // warn.
                 VpnState.autoFallback.value = choice.usedFallback
-                if (!choice.usedFallback) chosen = choice.tag
+                if (!choice.usedFallback) chosen = choice
                 DiagnosticsRepository.record(
                     "connect",
                     "auto mode: ${if (choice.usedFallback) "fallback to" else "selected"} " +

@@ -221,6 +221,10 @@ class SettingsRepository internal constructor(
         editSafely { it[KEY_LOG_LEVEL] = level.name }
     }
 
+    suspend fun setLogServerSwitches(enabled: Boolean) {
+        editSafely { it[KEY_LOG_SERVER_SWITCHES] = enabled }
+    }
+
     suspend fun setAutoModeFull(enabled: Boolean) {
         editSafely { it[KEY_AUTO_MODE_FULL] = enabled }
     }
@@ -406,6 +410,7 @@ class SettingsRepository internal constructor(
             showSpeed = this[KEY_SHOW_SPEED] ?: true,
             compactList = this[KEY_COMPACT_LIST] ?: false,
             logLevel = LogLevel.fromStorage(this[KEY_LOG_LEVEL]),
+            logServerSwitches = this[KEY_LOG_SERVER_SWITCHES] ?: false,
             autoModeFull = this[KEY_AUTO_MODE_FULL] ?: false,
             autoModeConsiderSpeed = this[KEY_AUTO_MODE_CONSIDER_SPEED] ?: true,
             whitelistMarker = this[KEY_WHITELIST_MARKER] ?: ServerWhitelist.DEFAULT_MARKER,
@@ -543,6 +548,7 @@ class SettingsRepository internal constructor(
         val KEY_SHOW_SPEED = booleanPreferencesKey("show_speed")
         val KEY_COMPACT_LIST = booleanPreferencesKey("compact_list")
         val KEY_LOG_LEVEL = stringPreferencesKey("log_level")
+        val KEY_LOG_SERVER_SWITCHES = booleanPreferencesKey("log_server_switches")
         val KEY_AUTO_MODE_FULL = booleanPreferencesKey("auto_mode_full")
         val KEY_AUTO_MODE_CONSIDER_SPEED = booleanPreferencesKey("auto_mode_consider_speed")
         val KEY_WHITELIST_MARKER = stringPreferencesKey("whitelist_marker")

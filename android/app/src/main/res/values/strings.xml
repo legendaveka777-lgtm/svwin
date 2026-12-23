@@ -173,6 +173,17 @@
     <string name="settings_hwid_error_too_long">Не длиннее 128 символов.</string>
     <string name="settings_hwid_error_non_ascii">Только латиница, цифры и ASCII-символы.</string>
     <string name="settings_hwid_error_forbidden">Без пробелов и управляющих символов.</string>
+    <string name="settings_hwid_row">HWID</string>
+    <string name="settings_hwid_row_summary">Сейчас: %1$s · отправляется: %2$s</string>
+    <string name="settings_hwid_dialog_title">HWID</string>
+    <string name="settings_hwid_option_default">По умолчанию (1)</string>
+    <string name="settings_hwid_option_default_summary">Стандартное значение 1</string>
+    <string name="settings_hwid_option_device">HWID телефона</string>
+    <string name="settings_hwid_option_device_summary">Android ID устройства (авто)</string>
+    <string name="settings_hwid_option_custom">Свой HWID</string>
+    <string name="settings_hwid_option_custom_summary">Ввести своё значение</string>
+    <string name="settings_hwid_save">Сохранить</string>
+    <string name="settings_hwid_cancel">Отмена</string>
     <string name="settings_section_appearance">Внешний вид</string>
     <string name="settings_theme">Тема</string>
     <string name="settings_theme_system">Системная</string>
@@ -272,6 +283,8 @@
     <string name="settings_compact_list_summary">Плотнее строки в списке серверов.</string>
     <string name="settings_log_level">Уровень логов</string>
     <string name="settings_log_level_summary">Минимальная важность событий приложения в экспортируемых логах. Логи ядра фильтруются ядром.</string>
+    <string name="settings_log_server_switches">Логировать переключения серверов</string>
+    <string name="settings_log_server_switches_summary">Записывать переключения, переподключения и перезапуски сервиса в диагностику. По умолчанию выключено: это не ошибки.</string>
     <string name="settings_log_level_error">Ошибки</string>
     <string name="settings_log_level_warn">Предупреждения</string>
     <string name="settings_log_level_info">Инфо</string>

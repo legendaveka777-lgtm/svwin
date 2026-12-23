@@ -253,8 +253,12 @@ class ConnectViewModel(application: Application) : AndroidViewModel(application)
         disconnectMachine.requestStop(viewModelScope)
     }
 
-    fun select(tag: String) {
-        viewModelScope.launch { subscriptionRepository.select(tag) }
+    /** Chooses a server of [subscriptionId] and focuses that subscription. */
+    fun select(subscriptionId: String?, tag: String) {
+        viewModelScope.launch {
+            val id = subscriptionId ?: subscriptions.value.active?.id ?: return@launch
+            subscriptionRepository.activateServer(id, tag)
+        }
     }
 
     /** Makes [subscriptionId] active and chooses [tag] inside it, atomically. */

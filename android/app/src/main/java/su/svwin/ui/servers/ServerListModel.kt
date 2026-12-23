@@ -367,9 +367,14 @@ object CountryFlags {
 
 /** One collapsible group of servers (a subscription). */
 @Immutable
-data class ServerGroup(val title: String?, val servers: List<SubscriptionOutbound>) {
+data class ServerGroup(
+    val title: String?,
+    val servers: List<SubscriptionOutbound>,
+    /** Owner record id when several subscriptions share one list. */
+    val id: String? = null,
+) {
     /** Stable key for collapse state and lazy-list keys. */
-    val key: String get() = title ?: ""
+    val key: String get() = id ?: title ?: ""
 }
 
 /**

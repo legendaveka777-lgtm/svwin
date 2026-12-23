@@ -34,6 +34,15 @@ class SubscriptionIdentityTest {
     }
 
     @Test
+    fun defaultHwidOneIsSentAsCustomValue() {
+        val settings = AppSettings(hwidMode = HwidMode.CUSTOM, hwidValue = "1")
+        val config = build(settings, androidId = null).getJSONObject("config")
+
+        assertEquals("custom", config.getString("mode"))
+        assertEquals("1", config.getString("custom_value"))
+    }
+
+    @Test
     fun autoModeSendsAndroidId() {
         val settings = AppSettings(hwidMode = HwidMode.AUTO)
         val identity = build(settings, androidId = "9774d56d682e549c")

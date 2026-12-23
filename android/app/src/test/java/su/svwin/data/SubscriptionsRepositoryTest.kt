@@ -265,6 +265,109 @@ class SubscriptionsRepositoryTest {
         assertEquals(SubscriptionState(), SubscriptionsState().subscription)
     }
 
+    @Test
+    fun recordsAreEnabledByDefaultAndOldRecordsMigrateToEnabled() = runTest {
+        val store = InMemoryPreferencesDataStore()
+        val repository = SubscriptionRepository(store, cipher)
+        val id = repository.saveRecord(URL_ONE, json("One", "A"))
+
+        // No flag on disk yet: a record saved before the feature is enabled.
+        assertNull(store.current()[StoredKeys.enabled(id)])
+        assertTrue(repository.subscriptions.first().records.single().enabled)
+    }
+
+    @Test
+    fun setEnabledTogglesOneRecordAndKeepsOthersIndependent() = runTest {
+        val store = InMemoryPreferencesDataStore()
+        val repository = SubscriptionRepository(store, cipher)
+        val first = repository.saveRecord(URL_ONE, json("One", "A"))
+        val second = repository.saveRecord(URL_TWO, json("Two", "B"))
+        val third = repository.saveRecord(URL_THREE, json("Three", "C"))
+
+        repository.setEnabled(first, false)
+
+        var state = repository.subscriptions.first()
+        assertFalse(state.records.first { it.id == first }.enabled)
+        assertTrue(state.records.first { it.id == second }.enabled)
+        assertTrue(state.records.first { it.id == third }.enabled)
+        assertEquals(listOf(second, third), state.enabledRecords.map { it.id })
+
+        // Several subscriptions can be enabled at once, and re-enabling works.
+        repository.setEnabled(first, true)
+        repository.setEnabled(second, false)
+        state = repository.subscriptions.first()
+        assertEquals(listOf(first, third), state.enabledRecords.map { it.id })
+        assertFalse(state.allEnabled)
+    }
+
+    @Test
+    fun disablingTheActiveRecordMovesActiveToAnotherEnabledOne() = runTest {
+        val store = InMemoryPreferencesDataStore()
+        val repository = SubscriptionRepository(store, cipher)
+        val first = repository.saveRecord(URL_ONE, json("One", "A"))
+        val second = repository.saveRecord(URL_TWO, json("Two", "B"))
+        repository.selectSubscription(second)
+
+        repository.setEnabled(second, false)
+
+        assertEquals(first, repository.subscriptions.first().activeId)
+    }
+
+    @Test
+    fun saveKeepsTheEnabledFlagAndRemovalDropsItsKey() = runTest {
+        val store = InMemoryPreferencesDataStore()
+        val repository = SubscriptionRepository(store, cipher)
+        val id = repository.saveRecord(URL_ONE, json("One", "A"))
+        repository.setEnabled(id, false)
+
+        repository.saveDocument(URL_ONE, json("One", "A", "B"))
+
+        assertFalse(repository.subscriptions.first().records.single().enabled)
+        assertTrue(repository.removeSubscription(id))
+        assertNull(store.current()[StoredKeys.enabled(id)])
+    }
+
+    @Test
+    fun combinedStateMergesEnabledSubscriptionsAndSkipsDisabledOnes() = runTest {
+        val store = InMemoryPreferencesDataStore()
+        val repository = SubscriptionRepository(store, cipher)
+        val first = repository.saveRecord(URL_ONE, json("One", "Same", "OnlyOne"))
+        val second = repository.saveRecord(URL_TWO, json("Two", "Same", "OnlyTwo"))
+        repository.selectServer(first, "OnlyOne")
+        repository.selectServer(second, "OnlyTwo")
+
+        var state = repository.subscriptions.first()
+        assertEquals(
+            listOf("Same", "OnlyOne", "Same", "OnlyTwo"),
+            state.combined.selectableOutbounds.map { it.tag },
+        )
+        assertEquals(
+            listOf(first, first, second, second),
+            state.combined.selectableOutbounds.map { it.subscriptionId },
+        )
+        assertEquals(second, state.combined.subscriptionId)
+        assertEquals("OnlyTwo", state.combined.selected?.tag)
+
+        repository.setEnabled(second, false)
+        state = repository.subscriptions.first()
+        assertEquals(listOf(first, first), state.combined.selectableOutbounds.map { it.subscriptionId })
+        assertEquals("OnlyOne", state.combined.selected?.tag)
+        assertEquals(2, state.combined.selectableOutbounds.size)
+
+        repository.setEnabled(first, false)
+        state = repository.subscriptions.first()
+        assertEquals(SubscriptionState(), state.combined)
+    }
+
+    @Test
+    fun committedRecordsAreEnabledByDefault() = runTest {
+        val record = SubscriptionRecord(id = "r1", url = URL_ONE)
+        assertTrue(record.enabled)
+        assertTrue(SubscriptionsState(records = listOf(record)).allEnabled)
+        assertEquals(listOf(record), SubscriptionsState(records = listOf(record)).enabledRecords)
+        assertFalse(SubscriptionsState(records = listOf(record.copy(enabled = false))).hasEnabled)
+    }
+
     private suspend fun SubscriptionRepository.saveRecord(url: String, document: String): String =
         checkNotNull(saveDocument(url, document).id)
 

@@ -90,6 +90,14 @@ data class SubscriptionOutbound(
     val protocol: String,
     val raw: JSONObject? = null,
     val name: String? = null,
+    /**
+     * Id of the subscription this server came from, when the list is a
+     * projection of one or more saved records. `null` for a single-state
+     * reader that never knew its record. Tags are unique only within one
+     * subscription, so this id is what disambiguates two servers called the
+     * same; the [tag] itself stays the provider's tag for config building.
+     */
+    val subscriptionId: String? = null,
 )
 
 /** Parsed `subscription-loaded-v1` document. */
@@ -122,6 +130,13 @@ data class SubscriptionState(
     val nextRefreshAtMillis: Long? = null,
     /** Consecutive failed background refreshes; drives exponential backoff. */
     val refreshFailures: Int = 0,
+    /**
+     * Id of the subscription that owns the selected server. Set on states
+     * projected from a saved record so a selection resolves to the right
+     * server when several subscriptions contain the same [selectedTag].
+     * `null` keeps the old tag-only lookup.
+     */
+    val subscriptionId: String? = null,
 ) {
     /**
      * Entries that can be addressed and shown; `direct`/`block` have no tag.
@@ -131,15 +146,29 @@ data class SubscriptionState(
      * new list and ran a full pass per read.
      */
     val selectableOutbounds: List<SubscriptionOutbound> by lazy {
-        loaded?.outbounds.orEmpty().filter { it.tag.isNotEmpty() }
+        loaded?.outbounds.orEmpty()
+            .filter { it.tag.isNotEmpty() }
+            .map { outbound ->
+                if (subscriptionId != null && outbound.subscriptionId == null) {
+                    outbound.copy(subscriptionId = subscriptionId)
+                } else {
+                    outbound
+                }
+            }
     }
 
     /** The selected server, or `null` when nothing (valid) is selected. */
     val selected: SubscriptionOutbound? by lazy {
-        selectableOutbounds.firstOrNull { it.tag == selectedTag }
+        val byTag = selectableOutbounds.filter { it.tag == selectedTag }
+        byTag.firstOrNull { it.subscriptionId == subscriptionId } ?: byTag.firstOrNull()
     }
 
     fun withSelection(tag: String?): SubscriptionState = copy(selectedTag = tag)
+
+    /** Whether [outbound] is the selected server of this state. */
+    fun isSelected(outbound: SubscriptionOutbound): Boolean =
+        outbound.tag == selectedTag &&
+            (subscriptionId == null || outbound.subscriptionId == subscriptionId)
 }
 
 /**
@@ -160,6 +189,12 @@ data class SubscriptionRecord(
     val traffic: SubscriptionTraffic? = null,
     val nextRefreshAtMillis: Long? = null,
     val refreshFailures: Int = 0,
+    /**
+     * Whether this subscription takes part in the shared server list, quick
+     * picker, auto selection and connect. A disabled record keeps its card,
+     * title, traffic and settings; only its servers are left out.
+     */
+    val enabled: Boolean = true,
 ) {
     /** Provider title from `meta.title`, trimmed; `null` when missing or blank. */
     val title: String?
@@ -190,6 +225,7 @@ data class SubscriptionRecord(
             traffic = traffic ?: loaded?.meta?.userinfo?.toTraffic(),
             nextRefreshAtMillis = nextRefreshAtMillis,
             refreshFailures = refreshFailures,
+            subscriptionId = id,
         )
 }
 
@@ -203,9 +239,82 @@ data class SubscriptionsState(
     val active: SubscriptionRecord?
         get() = records.firstOrNull { it.id == activeId } ?: records.firstOrNull()
 
+    /** Records whose servers are shared with the connect paths. */
+    val enabledRecords: List<SubscriptionRecord> by lazy {
+        records.filter { it.enabled }
+    }
+
+    /** True when every saved subscription is enabled (and there is one). */
+    val allEnabled: Boolean by lazy {
+        records.isNotEmpty() && enabledRecords.size == records.size
+    }
+
+    /** True when at least one subscription contributes servers. */
+    val hasEnabled: Boolean get() = enabledRecords.isNotEmpty()
+
+    /**
+     * Servers of every enabled subscription in display order, each carrying
+     * its [SubscriptionOutbound.subscriptionId] so equal tags stay distinct.
+     */
+    val enabledOutbounds: List<SubscriptionOutbound> by lazy {
+        enabledRecords.flatMap { record ->
+            record.selectableOutbounds.map { outbound ->
+                if (outbound.subscriptionId == null) {
+                    outbound.copy(subscriptionId = record.id)
+                } else {
+                    outbound
+                }
+            }
+        }
+    }
+
+    /**
+     * One [SubscriptionState] over every enabled subscription, for the
+     * consumers that were written for a single one (server list, auto
+     * selector, VPN session, widget).
+     *
+     * The active record (or the first enabled one when the active is
+     * disabled/stale) is the focus: its title, traffic, schedule and URL are
+     * the projection's own. Its selected server is the selection; when it has
+     * none, the first enabled record with a selection supplies it. Empty when
+     * every subscription is disabled, so callers naturally show the empty
+     * state and never connect to a disabled one.
+     */
+    val combined: SubscriptionState by lazy {
+        val enabled = enabledRecords
+        if (enabled.isEmpty()) return@lazy SubscriptionState(storageError = storageError)
+        val focus = enabled.firstOrNull { it.id == activeId } ?: enabled.first()
+        val ordered = listOf(focus) + enabled.filter { it.id != focus.id }
+        val selectionOwner = ordered.firstOrNull { it.selectedTag != null }
+        val loaded = if (enabled.any { it.loaded != null }) {
+            LoadedSubscription(
+                identity = focus.loaded?.identity.orEmpty(),
+                meta = focus.loaded?.meta ?: SubscriptionMeta(),
+                warnings = enabled.flatMap { it.loaded?.warnings.orEmpty() },
+                outbounds = enabledOutbounds,
+            )
+        } else {
+            null
+        }
+        SubscriptionState(
+            url = focus.url,
+            loaded = loaded,
+            updatedAt = focus.updatedAt,
+            selectedTag = selectionOwner?.selectedTag ?: focus.selectedTag,
+            storageError = storageError,
+            traffic = focus.traffic ?: focus.loaded?.meta?.userinfo?.toTraffic(),
+            nextRefreshAtMillis = focus.nextRefreshAtMillis,
+            refreshFailures = focus.refreshFailures,
+            subscriptionId = selectionOwner?.id ?: focus.id,
+        )
+    }
+
     val isEmpty: Boolean get() = records.isEmpty()
 
-    /** Projection of the active subscription for the old single-state readers. */
+    /**
+     * Projection of the active subscription for the old single-state readers.
+     * Prefer [combined] for anything that should see every enabled one.
+     */
     val subscription: SubscriptionState
         get() = active?.toSubscriptionState(storageError)
             ?: SubscriptionState(storageError = storageError)

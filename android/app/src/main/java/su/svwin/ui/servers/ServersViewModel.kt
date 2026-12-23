@@ -238,6 +238,17 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Includes or excludes a subscription from the shared server list. */
+    fun setEnabled(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            subscriptionRepository.setEnabled(id, enabled)
+            if (!enabled && subscriptions.value.activeId == id) {
+                resetDerivedState()
+                resetConnectionState()
+            }
+        }
+    }
+
     /** Stores the chosen server of one subscription record. */
     fun selectServer(subscriptionId: String, tag: String) {
         viewModelScope.launch {
@@ -262,9 +273,15 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun select(tag: String) {
-        val activeId = subscriptions.value.active?.id ?: return
-        selectServer(activeId, tag)
+    /**
+     * Chooses a server of [subscriptionId] (the active record when `null`)
+     * and focuses that subscription, so the connect paths see the choice.
+     */
+    fun select(subscriptionId: String?, tag: String) {
+        viewModelScope.launch {
+            val id = subscriptionId ?: subscriptions.value.active?.id ?: return@launch
+            subscriptionRepository.activateServer(id, tag)
+        }
     }
 
     /** Probes every server of the loaded subscription (bounded parallelism). */

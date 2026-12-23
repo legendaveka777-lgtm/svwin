@@ -142,6 +142,31 @@ class HwidEditorTest {
     }
 
     @Test
+    fun commitPersistsImmediatelyWithoutDebounce() = runTest {
+        val persisted = mutableListOf<String>()
+        val editor = HwidEditor(scope = backgroundScope, persist = { persisted.add(it) })
+
+        editor.commit("1")
+        runCurrent()
+
+        assertEquals("1", editor.value.value)
+        assertEquals(listOf("1"), persisted)
+    }
+
+    @Test
+    fun seedAfterCommitDoesNotOverwriteSavedValue() = runTest {
+        val persisted = mutableListOf<String>()
+        val editor = HwidEditor(scope = backgroundScope, persist = { persisted.add(it) })
+
+        editor.commit("mine")
+        runCurrent()
+        editor.seed("stored")
+
+        assertEquals("mine", editor.value.value)
+        assertEquals(listOf("mine"), persisted)
+    }
+
+    @Test
     fun initialValueIsUsedUntilSeedArrives() = runTest {
         val editor = HwidEditor(scope = backgroundScope, persist = {}, initialValue = "")
 

@@ -3,6 +3,7 @@ package su.svwin.data
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -141,6 +142,7 @@ internal object StoredKeys {
     fun trafficUsed(id: String) = longPreferencesKey("subs.v2.rec.$id.traffic_used")
     fun trafficExpire(id: String) = longPreferencesKey("subs.v2.rec.$id.traffic_expire")
     fun trafficUpdatedAt(id: String) = longPreferencesKey("subs.v2.rec.$id.traffic_updated_at")
+    fun enabled(id: String) = booleanPreferencesKey("subs.v2.rec.$id.enabled")
 
     val legacySnapshot = stringPreferencesKey("snapshot")
     val legacyUrl = stringPreferencesKey("url")

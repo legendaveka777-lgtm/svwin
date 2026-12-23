@@ -351,8 +351,20 @@ private fun ConnectContent(
     val visible = remember(servers, pingsForOrdering, onlyAvailable, sortByPing, whitelistMarkers) {
         visibleServers(servers, pingsForOrdering, onlyAvailable, sortByPing, whitelistMarkers)
     }
-    val groups = remember(subscription.loaded?.meta?.title, visible) {
-        ServerGroups.build(listOf(subscription.loaded?.meta?.title to visible))
+    val groups = remember(subscriptions.enabledRecords, subscription.loaded?.meta?.title, visible) {
+        val enabled = subscriptions.enabledRecords
+        if (enabled.size <= 1) {
+            ServerGroups.build(listOf(subscription.loaded?.meta?.title to visible))
+        } else {
+            enabled.mapNotNull { record ->
+                val servers = visible.filter { it.subscriptionId == record.id }
+                if (servers.isEmpty()) {
+                    null
+                } else {
+                    ServerGroup(title = record.title, servers = servers, id = record.id)
+                }
+            }
+        }
     }
     val keyedGroups: List<Pair<ServerGroup, List<KeyedServer>>> = remember(groups) {
         groups.map { group -> group to keyedServers(group.servers) }
@@ -374,6 +386,7 @@ private fun ConnectContent(
                 guard = guard,
                 connectEnabled = connectEnabled,
                 hasSubscription = subscription.loaded != null,
+                hasSavedSubscriptions = subscriptions.records.isNotEmpty(),
                 onConnect = onConnect,
                 onCancel = onCancel,
                 onOpenServers = onOpenServers,
@@ -401,12 +414,12 @@ private fun ConnectContent(
                 )
             }
         }
-        item(key = "health") { HealthSection(viewModel = viewModel) }
+        item(key = "health") { HealthSection(viewModel = viewModel, enabled = settings.healthCheck) }
         serverSection(
             viewModel = viewModel,
             subscription = subscription,
             subscriptionName = subscriptions.active?.title.orEmpty(),
-            multipleSubscriptions = subscriptions.records.size > 1,
+            multipleSubscriptions = subscriptions.enabledRecords.size > 1,
             expanded = expanded,
             pings = pings,
             speeds = speeds,
@@ -532,12 +545,12 @@ private fun LazyListScope.serverSection(
                 val outbound = keyedServer.outbound
                 ServerRow(
                     outbound = outbound,
-                    selected = outbound.tag == subscription.selectedTag,
+                    selected = subscription.isSelected(outbound),
                     pings = pings,
                     compact = compact,
                     speeds = speeds,
                     whitelist = ServerWhitelist.matches(outbound, whitelistMarkers),
-                    onClick = { viewModel.select(outbound.tag) },
+                    onClick = { viewModel.select(outbound.subscriptionId, outbound.tag) },
                     modifier = animateServerItem(),
                 )
             }
@@ -763,6 +776,7 @@ private fun ConnectBlock(
     guard: ConnectGuard,
     connectEnabled: Boolean,
     hasSubscription: Boolean,
+    hasSavedSubscriptions: Boolean,
     onConnect: () -> Unit,
     onCancel: () -> Unit,
     onOpenServers: () -> Unit,
@@ -781,6 +795,7 @@ private fun ConnectBlock(
             status = status,
             guard = guard,
             hasSubscription = hasSubscription,
+            hasSavedSubscriptions = hasSavedSubscriptions,
             onConnect = onConnect,
             onCancel = onCancel,
             onOpenServers = onOpenServers,
@@ -793,6 +808,7 @@ private fun ConnectActionLabel(
     status: VpnStatus,
     guard: ConnectGuard,
     hasSubscription: Boolean,
+    hasSavedSubscriptions: Boolean,
     onConnect: () -> Unit,
     onCancel: () -> Unit,
     onOpenServers: () -> Unit,
@@ -817,7 +833,12 @@ private fun ConnectActionLabel(
         !guard.enabled &&
         guard.block == ConnectBlockReason.NO_SERVER
     val clickable = opensSubscription || guard.enabled || status == VpnStatus.CONNECTED
-    val label = connectHint(status = status, guard = guard, hasSubscription = hasSubscription)
+    val label = connectHint(
+        status = status,
+        guard = guard,
+        hasSubscription = hasSubscription,
+        hasSavedSubscriptions = hasSavedSubscriptions,
+    )
     Text(
         text = label,
         style = MaterialTheme.typography.titleLarge,
@@ -865,7 +886,11 @@ private fun connectHint(
     status: VpnStatus,
     guard: ConnectGuard,
     hasSubscription: Boolean,
+    hasSavedSubscriptions: Boolean,
 ): String = when {
+    !guard.enabled && guard.block == ConnectBlockReason.NO_SERVER && !hasSubscription &&
+        hasSavedSubscriptions -> stringResource(R.string.subscriptions_all_disabled_title)
+
     !guard.enabled && guard.block == ConnectBlockReason.NO_SERVER && !hasSubscription ->
         stringResource(R.string.connect_guard_no_subscription)
 
@@ -1305,12 +1330,14 @@ private fun EmptyServers(onOpenServers: () -> Unit) {
 
 /**
  * Diagnostics card of the tunnel: active server, attempt and the last check
- * result. Hidden until the first attempt so a fresh screen stays clean; raw
- * probe lines live only in the shareable diagnostics report, not here (D10).
+ * result. Hidden unless the connectivity check is enabled (off by default)
+ * and until the first attempt, so a fresh screen stays clean; raw probe lines
+ * live only in the shareable diagnostics report, not here (D10).
  */
 @Composable
-private fun HealthSection(viewModel: ConnectViewModel) {
+private fun HealthSection(viewModel: ConnectViewModel, enabled: Boolean) {
     val health by viewModel.health.collectAsStateWithLifecycle()
+    if (!enabled) return
     if (health.maxAttempts == 0 && health.events.isEmpty()) return
     Surface(
         shape = RoundedCornerShape(SvRadius.card),

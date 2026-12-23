@@ -105,17 +105,27 @@ fun QuickServerPickerSheet(
     // the list scrolls inside instead of pushing the sheet off screen.
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.85f).dp
 
-    // The chip tapped inside the sheet; `null` follows the active one. Reset
-    // on every open so a previous visit never leaks its choice.
+    // The chip tapped inside the sheet; `null` shows every enabled
+    // subscription. Reset on every open so a previous visit never leaks its
+    // choice.
     var pickedId by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(visible) { if (visible) pickedId = activeId }
+    LaunchedEffect(visible) { if (visible) pickedId = null }
 
-    val record = pickerSubscription(subscriptions.records, pickedId, activeId)
-    val activeRecord = pickerSubscription(subscriptions.records, activeId, subscriptions.activeId)
-    // Unique lazy keys for duplicate tags; computed here because the LazyColumn
-    // content block is not composable and cannot call remember itself.
-    val servers = record?.selectableOutbounds.orEmpty()
-    val keyed = remember(servers) { keyedServers(servers) }
+    val enabledRecords = subscriptions.enabledRecords
+    val activeRecord = pickerSubscription(enabledRecords, activeId, subscriptions.activeId)
+    val shownRecords = pickedId
+        ?.takeIf { id -> enabledRecords.any { it.id == id } }
+        ?.let { id -> enabledRecords.filter { it.id == id } }
+        ?: enabledRecords
+    // Unique lazy keys for duplicate tags: the record id prefixes the
+    // per-subscription key, computed here because the LazyColumn content
+    // block is not composable and cannot call remember itself.
+    val keyedByRecord = remember(shownRecords) {
+        shownRecords.map { record ->
+            record to keyedServers(record.selectableOutbounds)
+                .map { it.copy(key = "${record.id}#${it.key}") }
+        }
+    }
     // The pick is a choice, not a press: one select tick, no matter which
     // caller opened the sheet.
     val haptics = rememberSvHaptics()
@@ -147,18 +157,27 @@ fun QuickServerPickerSheet(
                     onDismiss = onDismiss,
                 )
             }
-            if (subscriptions.records.size > 1) {
+            if (enabledRecords.size > 1) {
                 item(key = "subscriptions") {
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(SvSpacing.sm),
                         contentPadding = PaddingValues(vertical = SvSpacing.sm),
                     ) {
-                        itemsIndexed(subscriptions.records, key = { _, item -> item.id }) { index, item ->
+                        item(key = "all") {
+                            SvChip(
+                                text = stringResource(R.string.quick_picker_all_subscriptions),
+                                selected = pickedId == null,
+                                onClick = { pickedId = null },
+                            )
+                        }
+                        itemsIndexed(enabledRecords, key = { _, item -> item.id }) { index, item ->
                             SvChip(
                                 text = subscriptionLabel(item, index),
-                                selected = item.id == record?.id,
-                                onClick = { pickedId = item.id },
+                                selected = item.id == pickedId,
+                                onClick = {
+                                    pickedId = if (pickedId == item.id) null else item.id
+                                },
                             )
                         }
                     }
@@ -178,7 +197,19 @@ fun QuickServerPickerSheet(
                         },
                     )
                 }
-            } else if (record == null || record.selectableOutbounds.isEmpty()) {
+            } else if (enabledRecords.isEmpty()) {
+                item(key = "no-enabled") {
+                    SvInlineEmpty(
+                        title = stringResource(R.string.quick_picker_no_enabled_title),
+                        body = stringResource(R.string.quick_picker_no_enabled_body),
+                        actionLabel = stringResource(R.string.quick_picker_manage_subscriptions),
+                        onAction = {
+                            onOpenSubscriptions()
+                            onDismiss()
+                        },
+                    )
+                }
+            } else if (keyedByRecord.all { it.second.isEmpty() }) {
                 item(key = "no-servers") {
                     SvInlineEmpty(
                         title = stringResource(R.string.quick_picker_no_servers_title),
@@ -191,23 +222,44 @@ fun QuickServerPickerSheet(
                     )
                 }
             } else {
-                items(items = keyed, key = { it.key }, contentType = { "server" }) { keyedServer ->
-                    val outbound = keyedServer.outbound
-                    QuickServerRow(
-                        outbound = outbound,
-                        isSelected = outbound.tag == record.selectedTag,
-                        ping = pingStateFor(outbound, pings),
-                        speedMbps = speedFor(outbound, speeds),
-                        onClick = {
-                            haptics.select()
-                            onSelectServer(record.id, outbound.tag)
-                            onDismiss()
-                        },
-                        // Rows reorder when the list changes subscription or
-                        // when results arrive; the same spring as the Servers
-                        // list keeps the move continuous instead of a jump.
-                        modifier = animateServerItem(),
-                    )
+                keyedByRecord.forEach { (record, keyed) ->
+                    if (keyed.isEmpty()) return@forEach
+                    if (shownRecords.size > 1) {
+                        item(key = "group:${record.id}") {
+                            Text(
+                                text = record.title ?: stringResource(
+                                    R.string.quick_picker_subscription_fallback,
+                                    enabledRecords.indexOf(record) + 1,
+                                ),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(
+                                    top = SvSpacing.sm,
+                                    start = SvSpacing.xs,
+                                ),
+                            )
+                        }
+                    }
+                    items(items = keyed, key = { it.key }, contentType = { "server" }) { keyedServer ->
+                        val outbound = keyedServer.outbound
+                        QuickServerRow(
+                            outbound = outbound,
+                            isSelected = outbound.tag == record.selectedTag,
+                            ping = pingStateFor(outbound, pings),
+                            speedMbps = speedFor(outbound, speeds),
+                            onClick = {
+                                haptics.select()
+                                onSelectServer(record.id, outbound.tag)
+                                onDismiss()
+                            },
+                            // Rows reorder when the list changes subscription or
+                            // when results arrive; the same spring as the Servers
+                            // list keeps the move continuous instead of a jump.
+                            modifier = animateServerItem(),
+                        )
+                    }
                 }
             }
             item(key = "add") {

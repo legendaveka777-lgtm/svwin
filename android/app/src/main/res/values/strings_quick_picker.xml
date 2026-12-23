@@ -10,4 +10,8 @@
     <string name="quick_picker_no_servers_title">В подписке нет серверов</string>
     <string name="quick_picker_no_servers_body">Обновите подписку на экране серверов или добавьте другую.</string>
     <string name="quick_picker_close">Закрыть</string>
+    <string name="quick_picker_all_subscriptions">Все</string>
+    <string name="quick_picker_no_enabled_title">Нет включённых подписок</string>
+    <string name="quick_picker_no_enabled_body">Включите подписку на экране серверов, чтобы её серверы стали доступны.</string>
+    <string name="quick_picker_manage_subscriptions">Управлять подписками</string>
 </resources>

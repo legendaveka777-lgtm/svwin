@@ -50,6 +50,12 @@ data class AutoChoice(
      * tried when the normal pool only has those.
      */
     val realAnswer: Boolean = true,
+    /**
+     * Subscription that owns [tag], when the probed list came from several.
+     * Tags are unique only within one subscription, so the caller matches on
+     * both this id and the tag.
+     */
+    val subscriptionId: String? = null,
 )
 
 /**

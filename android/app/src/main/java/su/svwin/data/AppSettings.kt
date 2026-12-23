@@ -270,6 +270,12 @@ data class AppSettings(
     /** Minimum severity kept in the exported Android diagnostics log. */
     val logLevel: LogLevel = LogLevel.INFO,
     /**
+     * Record planned server switches (rotation to the next server, planned
+     * restarts/reconnects) in the diagnostics log and the health card. Off by
+     * default: a normal switch is not an error and should not look like one.
+     */
+    val logServerSwitches: Boolean = false,
+    /**
      * Full auto mode: before connecting, probe every server and connect to
      * the fastest one instead of the manually selected server. Off by
      * default because the probe delays the start of the tunnel.

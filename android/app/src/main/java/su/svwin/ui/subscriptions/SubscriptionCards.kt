@@ -14,10 +14,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -27,6 +29,7 @@ import su.svwin.data.toTraffic
 import su.svwin.ui.components.SvCard
 import su.svwin.ui.components.SvPill
 import su.svwin.ui.components.SvSecondaryButton
+import su.svwin.ui.motion.rememberSvHaptics
 import su.svwin.ui.servers.SubscriptionTitle
 import su.svwin.ui.servers.SubscriptionTrafficInfo
 import su.svwin.ui.servers.formatDateTime
@@ -49,9 +52,14 @@ fun SubscriptionCard(
     onActivate: () -> Unit,
     onRefresh: () -> Unit,
     onDelete: () -> Unit,
+    onEnabledChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    SvCard(modifier = modifier, verticalArrangement = Arrangement.spacedBy(SvSpacing.xs)) {
+    val haptics = rememberSvHaptics()
+    SvCard(
+        modifier = modifier.alpha(if (record.enabled) 1f else DISABLED_ALPHA),
+        verticalArrangement = Arrangement.spacedBy(SvSpacing.xs),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 SubscriptionTitle(
@@ -66,6 +74,26 @@ fun SubscriptionCard(
                     selected = true,
                 )
             }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SvSpacing.sm),
+        ) {
+            Text(
+                text = stringResource(R.string.subscriptions_card_enabled),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            // Material Switch already carries a 48 dp touch target.
+            Switch(
+                checked = record.enabled,
+                onCheckedChange = { enabled ->
+                    haptics.select()
+                    onEnabledChange(enabled)
+                },
+            )
         }
         Text(
             text = stringResource(R.string.subscriptions_servers_count, record.serverCount),
@@ -112,7 +140,7 @@ fun SubscriptionCard(
             horizontalArrangement = Arrangement.spacedBy(SvSpacing.sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!active) {
+            if (!active && record.enabled) {
                 SvSecondaryButton(
                     text = stringResource(R.string.subscriptions_activate),
                     onClick = onActivate,
@@ -142,3 +170,6 @@ fun SubscriptionCard(
         }
     }
 }
+
+/** Opacity of a card whose subscription is excluded from the shared list. */
+private const val DISABLED_ALPHA = 0.55f

@@ -1,8 +1,8 @@
-<a href="https://github.com/legendaveka777-lgtm/svwin/releases/latest"><img src="https://img.shields.io/badge/⬇_Скачать_SvWin_1.6.0_APK-2ea44f?style=for-the-badge" alt="Скачать SvWin 1.6.0 APK"></a>
+<a href="https://github.com/legendaveka777-lgtm/svwin/releases/latest"><img src="https://img.shields.io/badge/⬇_Скачать_SvWin_1.6.1_APK-2ea44f?style=for-the-badge" alt="Скачать SvWin 1.6.1 APK"></a>
 
-# SvWin 1.6.0
+# SvWin 1.6.1
 
-**Новая версия 1.6.0.** Быстрый, лёгкий и предсказуемый VPN-клиент для Android
+**Новая версия 1.6.1.** Быстрый, лёгкий и предсказуемый VPN-клиент для Android
 и Linux на общем Rust-ядре. Ядро, протоколы, транспорт, Android-клиент и
 десктопная версия проектировались, писались и проверялись вручную.
 
@@ -10,6 +10,12 @@ VPN-клиент для Android и утилита для Linux на общем R
 Kotlin и Jetpack Compose (Material 3), ядро подключается через JNI и работает
 в процессе приложения. Десктопный клиент использует то же ядро и умеет
 SOCKS5/HTTP-прокси и TUN.
+
+## Что нового в 1.6.1
+
+- **HWID**: плитка открывает меню «По умолчанию (1)» / «HWID телефона» / «Свой HWID»; значение сохраняется сразу.
+- **Диагностика подключения** скрыта по умолчанию; переключения серверов не считаются ошибками, их логирование — отдельная галочка в «Диагностике».
+- **Несколько подписок одновременно**: тумблер «Включена» на карточке; серверы всех включённых подписок доступны в Connect, быстром выборе и авто-выборе.
 
 ## Что нового в 1.6.0
 
@@ -55,16 +61,16 @@ SOCKS5/HTTP-прокси и TUN.
 
 Актуальный релиз: **[SvWin 1.6.0](https://github.com/legendaveka777-lgtm/svwin/releases/latest)**
 
-- APK: [SvWin-1.6.0-arm64.apk](https://github.com/legendaveka777-lgtm/svwin/releases/download/v1.6.0/SvWin-1.6.0-arm64.apk)
-- Размер: 18 616 322 Б; `versionCode 24`, `versionName 1.6.0`
+- APK: [SvWin-1.6.1-arm64.apk](https://github.com/legendaveka777-lgtm/svwin/releases/download/v1.6.0/SvWin-1.6.1-arm64.apk)
+- Размер: 18 616 322 Б; `versionCode 25`, `versionName 1.6.1`
 - SHA-256: `ffd39df70eb5c78e4dbd2894e34a71f9cef2f6bb5c202bf130baad1c91a4c681`
 - Требования: Android 7.0+ (`minSdk 24`), `arm64-v8a`
 - Подпись: `CN=SvWin, OU=SvWin, O=SvWin, C=US`, SHA-256 сертификата
   `e2a8a697f9fffe7e8aa36f94b0ae22b67391896ea24045631e09723c407069b7`
 
 ```bash
-sha256sum SvWin-1.6.0-arm64.apk
-apksigner verify --print-certs SvWin-1.6.0-arm64.apk
+sha256sum SvWin-1.6.1-arm64.apk
+apksigner verify --print-certs SvWin-1.6.1-arm64.apk
 ```
 
 ## Реализация ядра

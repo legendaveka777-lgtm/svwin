@@ -26,6 +26,14 @@ object HealthLog {
     /** How many recent lines are kept for the UI card. */
     private const val MAX_EVENTS = 12
 
+    /**
+     * Whether planned server switches (rotation, planned restart/reconnect)
+     * are recorded. Off by default: a switch is not an error. Set from the
+     * stored setting by the service and the session before they log.
+     */
+    @Volatile
+    var logServerSwitches: Boolean = false
+
     fun event(
         event: String,
         server: String? = null,
@@ -33,7 +41,11 @@ object HealthLog {
         error: String? = null,
         servers: Int? = null,
         latencyMs: Long? = null,
+        planned: Boolean = false,
     ) {
+        // Planned switches are noisy and read like failures ("error="): keep
+        // them out of logcat, the report and the card unless asked for.
+        if (planned && !logServerSwitches) return
         val line = buildString {
             append(event)
             server?.let { append(" server=").append(it) }

@@ -78,7 +78,7 @@ class SvWinApplication : Application() {
     }
     val subscription: StateFlow<SubscriptionState> by lazy {
         subscriptions
-            .map { it.subscription }
+            .map { it.combined }
             .stateIn(scope, SharingStarted.Eagerly, SubscriptionState())
     }
 

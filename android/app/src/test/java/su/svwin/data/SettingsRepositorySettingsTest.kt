@@ -222,6 +222,41 @@ class SettingsRepositorySettingsTest {
     }
 
     @Test
+    fun logServerSwitchesDefaultsOffAndRoundTrips() = runTest {
+        val store = FakeDataStore()
+        val repository = SettingsRepository(store, cipher)
+
+        assertEquals(false, repository.settings.first().logServerSwitches)
+
+        repository.setLogServerSwitches(true)
+
+        assertEquals(true, repository.settings.first().logServerSwitches)
+    }
+
+    @Test
+    fun customHwidSetInSettingsReachesTheSubscriptionIdentity() = runTest {
+        val store = FakeDataStore()
+        val repository = SettingsRepository(store, cipher)
+
+        repository.setHwidMode(HwidMode.CUSTOM)
+        repository.setHwidValue("my-hwid")
+
+        val settings = repository.settings.first()
+        val identity = org.json.JSONObject(
+            checkNotNull(
+                SubscriptionIdentity.build(
+                    settings,
+                    androidId = null,
+                    device = SubscriptionIdentity.Device(),
+                ),
+            ),
+        ).getJSONObject("config")
+
+        assertEquals("custom", identity.getString("mode"))
+        assertEquals("my-hwid", identity.getString("custom_value"))
+    }
+
+    @Test
     fun settersClampOutOfRangeNumbers() = runTest {
         val store = FakeDataStore()
         val repository = SettingsRepository(store, cipher)

@@ -568,6 +568,7 @@ class ProbeAutoServerPicker(
             tag = selection.server.tag,
             usedFallback = selection.usedFallback,
             realAnswer = (chosen as? PingState.Ok)?.isReal == true,
+            subscriptionId = selection.server.subscriptionId,
         )
     }
 
